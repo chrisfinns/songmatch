@@ -3,7 +3,7 @@ import { PitchDetector } from './melody/pitch.js';
 // the waveform / piano-roll views.
 
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
-import { beatsBetween, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
+import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
 import { gradeTake, type Grade } from './practice/grade.ts';
 import { detectPhrases, MASTERED, notesIn, record, status, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
@@ -196,9 +196,15 @@ function toBuffer(chs: Int16Array[]): AudioBuffer {
 // What you hear lags what the AudioContext is rendering by the output latency
 // (a few ms on built-in speakers, 150 ms+ over Bluetooth), so draw that far back.
 const heardDelay = () => (actx.outputLatency || 0) + (actx.baseLatency || 0);
+// Loop the selected phrase (with its pre-roll) without recording.
+let looping = false;
+let loopRange: { a: number; b: number } | null = null;
 const now = () => {
-  if (practice.active) return practiceTime();
-  return playing ? Math.max(offset, Math.min(offset + actx.currentTime - startedAt - heardDelay(), current?.duration ?? 0)) : offset;
+  if (practice.active || hearing) return practiceTime();
+  if (!playing) return offset;
+  const t = Math.max(offset, offset + actx.currentTime - startedAt - heardDelay());
+  if (loopRange && t >= loopRange.b) return loopRange.a + ((t - loopRange.a) % (loopRange.b - loopRange.a));
+  return Math.min(t, current?.duration ?? 0);
 };
 
 function applyMode() {
@@ -218,13 +224,17 @@ function stopSources() {
 function play() {
   if (!buffers || !current) return;
   if (practice.active) stopPractice();
+  stopHearing();
   actx.resume();
   if (offset >= current.duration - 0.05) offset = 0;
+  loopRange = looping ? phraseLoop() : null;
+  if (loopRange && (offset < loopRange.a || offset >= loopRange.b - 0.05)) offset = loopRange.a;
   stopSources();
   const when = actx.currentTime + 0.03;
   for (const stem of ['vocals', 'instrumental'] as Stem[]) {
     const s = actx.createBufferSource();
     s.buffer = buffers[stem];
+    if (loopRange) { s.loop = true; s.loopStart = loopRange.a; s.loopEnd = loopRange.b; }
     s.connect(gains[stem]);
     s.start(when, offset);
     sources.push(s);
@@ -266,7 +276,10 @@ for (const key of ['vocals', 'instrumental', 'master'] as (keyof Levels)[]) {
 }
 document.addEventListener('keydown', (e) => {
   if (!current || ['INPUT', 'SELECT'].includes((e.target as HTMLElement).tagName)) return;
-  if (e.code === 'Space') { e.preventDefault(); if (practice.active) stopPractice(); else playing ? pause() : play(); }
+  if (e.code === 'Space') { e.preventDefault(); if (practice.active) stopPractice(); else if (hearing) stopHearing(); else playing ? pause() : play(); }
+  if (e.key === 'l' || e.key === 'L') hearing ? stopHearing() : hearTake();
+  if (e.key === 'o' || e.key === 'O') setLoop(!looping);
+  if ((e.key === 'Delete' || e.key === 'Backspace') && !practice.active) deletePhrase();
   if (e.key === 't' || e.key === 'T') tap();
   if (e.key === 'h' || e.key === 'H') { hideBox.checked = !hideBox.checked; hideBox.onchange!(new Event('change')); }
   if (e.key === '[') stepPhrase(-1);
@@ -302,7 +315,9 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   if (meta.tempo === undefined) requestTempo(meta, i);
   if (!meta.phrases) { meta.phrases = detectPhrases(meta.notes, meta.tempo ?? null); updateSong(meta); }
   selected = meta.phrases[0]?.id ?? null;
+  stopHearing();
   lastTake = null;
+  $<HTMLButtonElement>('hearBtn').disabled = true;
   $('presult').innerHTML = '';
   showTempo();
   showPhrase();
@@ -449,7 +464,8 @@ lane.onclick = (e) => {
 function selectPhrase(id: string) {
   selected = id;
   const p = selectedPhrase()!;
-  if (!practice.active) { pause(); offset = Math.max(0, p.t0 - 0.5); }
+  // Looping: keep playing and jump to the new phrase (showPhrase restarts it).
+  if (!practice.active && !(looping && playing)) { pause(); offset = Math.max(0, p.t0 - 0.5); }
   showPhrase();
   draw();
 }
@@ -463,10 +479,34 @@ function stepPhrase(dir: number) {
 $('prevPhrase').onclick = () => stepPhrase(-1);
 $('nextPhrase').onclick = () => stepPhrase(1);
 
+function phraseLoop() {
+  const p = selectedPhrase();
+  if (!p) return null;
+  const pre = Number($<HTMLSelectElement>('preroll').value) * beat();
+  return { a: Math.max(0, p.t0 - pre), b: p.t1 + 0.3 };
+}
+
+function setLoop(on: boolean) {
+  looping = on && !!selectedPhrase();
+  $('loopBtn').classList.toggle('on', looping);
+  $('loopBtn').textContent = looping ? '⟳ Looping' : '⟳ Loop';
+  if (looping) { offset = phraseLoop()!.a; play(); }
+  else if (playing) { offset = now(); play(); }
+  else loopRange = null;
+}
+$('loopBtn').onclick = () => setLoop(!looping);
+
 function showPhrase() {
   const ps = phrases();
   const p = selectedPhrase();
   $<HTMLButtonElement>('practiceBtn').disabled = !p;
+  $<HTMLButtonElement>('loopBtn').disabled = !p;
+  $<HTMLButtonElement>('delPhrase').disabled = !p;
+  // Changed phrase or nudged its ends while looping: loop the new range.
+  if (looping && playing) {
+    const r = phraseLoop();
+    if (r && (!loopRange || r.a !== loopRange.a || r.b !== loopRange.b)) { offset = r.a; play(); }
+  }
   if (!p) { $('phraseName').textContent = ps.length ? 'No phrase selected' : 'No phrases found'; $('phraseInfo').textContent = ''; return; }
   const n = notesIn(current!.notes, p).length;
   const st = status(p);
@@ -506,8 +546,9 @@ $('redetect').onclick = async () => {
 };
 
 // Practice settings, remembered.
-const SETTINGS = ['preroll', 'countin', 'guide', 'autoNext'] as const;
-const saved = JSON.parse(localStorage.getItem('songmatch-practice') || '{"preroll":"4","countin":"1","guide":"0","autoNext":false}');
+const SETTINGS = ['preroll', 'countin', 'guide', 'autoNext', 'hearMode', 'hearInst', 'autoHear'] as const;
+const saved = { preroll: '4', countin: '1', guide: '0', autoNext: false, hearMode: 'lr', hearInst: true, autoHear: false,
+  ...JSON.parse(localStorage.getItem('songmatch-practice') || '{}') };
 for (const k of SETTINGS) {
   const el = $<HTMLInputElement>(k);
   if (el.type === 'checkbox') el.checked = !!saved[k]; else el.value = saved[k] ?? el.value;
@@ -527,7 +568,8 @@ for (const k of SETTINGS) {
 const recorder = new Recorder(actx);
 type Seg = { ctx0: number; ctx1: number; song0: number };
 const practice = { active: false, segs: [] as Seg[], timers: [] as number[], rep: 0, hold: 0 };
-let lastTake: { phraseId: string; start: number; hop: number; pitch: Float32Array; grade: Grade } | null = null;
+let lastTake: { phraseId: string; start: number; hop: number; pitch: Float32Array; grade: Grade; audio: Float32Array; gain: number } | null = null;
+let hearing = false;
 // Live pitch while you sing: song-time points, drawn green on pitch, red off.
 type LivePt = { t: number; midi: number };
 const live = { on: false, ctxStart: 0, songStart: 0, phraseId: '', pts: [] as LivePt[], lastAt: 0 };
@@ -605,6 +647,8 @@ const later = (ctxTime: number, fn: () => void) => {
 };
 
 async function startPractice() {
+  stopHearing();
+  if (looping) setLoop(false);
   if (!current || !buffers || !selectedPhrase()) return;
   pause();
   try {
@@ -628,6 +672,7 @@ function stopPractice() {
   practice.segs = [];
   recorder.recording = false;
   live.on = false;
+  hearing = false;
   stopSources();
   offset = practice.hold;
   $('practiceBtn').textContent = 'Practice';
@@ -678,12 +723,12 @@ function rep() {
     const audio = recorder.end(windowStart, turnEnd + lat);
     pstatus('Scoring…');
     const id = `${p.id}:${++practice.rep}`;
-    takes.set(id, { phraseId: p.id, start: from });
+    takes.set(id, { phraseId: p.id, start: from, audio: audio.slice() });
     analyser.postMessage({ type: 'take', id, audio, sampleRate: actx.sampleRate }, [audio.buffer]);
   });
 }
 
-const takes = new Map<string, { phraseId: string; start: number }>();
+const takes = new Map<string, { phraseId: string; start: number; audio: Float32Array }>();
 
 async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: number }) {
   const info = takes.get(m.id);
@@ -696,7 +741,10 @@ async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: 
     .map((n) => ({ ...n, t0: n.t0 + info.start, t1: n.t1 + info.start }))
     .filter((n) => n.t1 > p.t0 - 0.4 && n.t0 < p.t1 + 0.4);
   const grade = gradeTake(notesIn(current.notes, p), sung);
-  lastTake = { phraseId: p.id, start: info.start, hop: m.hop, pitch: m.pitch, grade };
+  let peak = 0;
+  for (const v of info.audio) peak = Math.max(peak, Math.abs(v));
+  lastTake = { phraseId: p.id, start: info.start, hop: m.hop, pitch: m.pitch, grade, audio: info.audio, gain: peak > 0 ? Math.min(10, 0.7 / peak) : 1 };
+  $<HTMLButtonElement>('hearBtn').disabled = false;
   const updated = record(p, grade.score);
   await savePhrase(updated);
   showResult(grade, updated);
@@ -707,8 +755,61 @@ async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: 
     const next = ps.slice(ps.indexOf(updated) + 1).find((q) => status(q) !== 'mastered');
     if (next) { selected = next.id; showPhrase(); }
   }
-  practice.timers.push(window.setTimeout(rep, 1600));
+  if ($<HTMLInputElement>('autoHear').checked) practice.timers.push(window.setTimeout(() => hearTake(() => practice.timers.push(window.setTimeout(rep, 700))), 900));
+  else practice.timers.push(window.setTimeout(rep, 1600));
 }
+
+// ---------------------------------------------------------------- listen back
+// Your take against the original: the take's first sample is song time
+// `lastTake.start` (latency already taken out), so both start together.
+
+const hearTimers: number[] = [];
+function stopHearing() {
+  if (!hearing) return;
+  hearing = false;
+  hearTimers.splice(0).forEach(clearTimeout);
+  stopSources();
+  practice.segs = [];
+}
+
+function hearTake(after?: () => void) {
+  const lt = lastTake;
+  if (!lt || !buffers || !current) return;
+  if (!after) { if (practice.active) stopPractice(); if (playing) pause(); }
+  stopHearing();
+  actx.resume();
+  stopSources();
+  practice.segs = [];
+  const mode = $<HTMLSelectElement>('hearMode').value;
+  const pan = { take: [0, 0], lr: [-1, 1], rl: [1, -1], both: [0, 0] }[mode] ?? [0, 0];
+  const dur = lt.audio.length / actx.sampleRate;
+  const T0 = actx.currentTime + 0.1;
+  const add = (buf: AudioBuffer, from: number, level: number, p: number) => {
+    const src = actx.createBufferSource();
+    src.buffer = buf;
+    const g = actx.createGain();
+    g.gain.value = level;
+    src.connect(g).connect(new StereoPannerNode(actx, { pan: p })).connect(master);
+    src.start(T0, from, dur);
+    sources.push(src);
+  };
+  const take = actx.createBuffer(1, lt.audio.length, actx.sampleRate);
+  take.getChannelData(0).set(lt.audio);
+  add(take, 0, lt.gain, pan[0]);
+  if (mode !== 'take') add(buffers.vocals, lt.start, levels.vocals, pan[1]);
+  if ($<HTMLInputElement>('hearInst').checked) add(buffers.instrumental, lt.start, levels.instrumental, 0);
+  practice.segs.push({ ctx0: T0, ctx1: T0 + dur, song0: lt.start });
+  practice.hold = lt.start;
+  hearing = true;
+  pstatus(mode === 'take' ? 'Your take…' : mode === 'both' ? 'You + the original…' : `You (${mode === 'lr' ? 'left' : 'right'}) vs the original…`);
+  requestAnimationFrame(loop);
+  const t = window.setTimeout(() => {
+    stopHearing();
+    if (after) after(); else pstatus('Press Practice to go again, or L to hear it again.');
+  }, (T0 + dur - actx.currentTime) * 1000 + 100);
+  (after ? practice.timers : hearTimers).push(t);
+}
+$('hearBtn').onclick = () => hearTake();
 
 function showResult(g: Grade, p: Phrase) {
   const pct = Math.round(g.score * 100);
@@ -853,6 +954,15 @@ function drawRoll(t: number) {
     g.fillRect(X(ph.t0) - 1, 0, 2, h);
     g.fillRect(X(ph.t1) - 1, 0, 2, h);
   }
+  // Dragging out a new phrase.
+  if (rollDrag?.moved) {
+    const a = Math.min(rollDrag.a, rollDrag.b), b = Math.max(rollDrag.a, rollDrag.b);
+    g.fillStyle = 'rgba(120,170,255,0.16)';
+    g.fillRect(X(a), 0, (b - a) * pxs, h);
+    g.fillStyle = 'rgba(120,170,255,0.9)';
+    g.fillRect(X(a) - 1, 0, 2, h);
+    g.fillRect(X(b) - 1, 0, 2, h);
+  }
   // Beat lines (bar lines brighter), or seconds without a tempo.
   const tempo = current!.tempo;
   if (tempo) {
@@ -982,7 +1092,7 @@ function loop() {
   liveTick();
   draw();
   if (practice.active && recorder.recording) $('meter').style.width = `${Math.min(100, recorder.level() * 250)}%`;
-  if (playing || practice.active) requestAnimationFrame(loop);
+  if (playing || practice.active || hearing) requestAnimationFrame(loop);
 }
 
 overview.onclick = (e) => {
@@ -990,13 +1100,80 @@ overview.onclick = (e) => {
   const r = overview.getBoundingClientRect();
   seek(((e.clientX - r.left) / r.width) * current.duration);
 };
+// Click the roll to jump; drag across it to make a phrase from that stretch
+// (snapped to beats; hold Alt for no snapping).
+let rollDrag: { a: number; b: number; x0: number; moved: boolean; viewStart: number } | null = null;
+let skipClick = false;
+const rollTime = (clientX: number, viewStart: number) => {
+  const r = roll.getBoundingClientRect();
+  return viewStart + (Math.max(GUTTER, clientX - r.left) - GUTTER) / ((r.width - GUTTER) / windowSec);
+};
+roll.addEventListener('pointerdown', (e) => {
+  if (!current || e.button !== 0 || e.clientX - roll.getBoundingClientRect().left < GUTTER) return;
+  const viewStart = rollStart(now());
+  const t = rollTime(e.clientX, viewStart);
+  rollDrag = { a: t, b: t, x0: e.clientX, moved: false, viewStart };
+  roll.setPointerCapture(e.pointerId);
+});
+roll.addEventListener('pointermove', (e) => {
+  if (!rollDrag) return;
+  if (!rollDrag.moved && Math.abs(e.clientX - rollDrag.x0) > 6) {
+    rollDrag.moved = true;
+    if (playing) { pause(); }
+    if (practice.active) stopPractice();
+    stopHearing();
+    rollDrag.viewStart = rollStart(now());
+  }
+  if (rollDrag.moved) { rollDrag.b = rollTime(e.clientX, rollDrag.viewStart); draw(); }
+});
+roll.addEventListener('pointerup', (e) => {
+  const d = rollDrag;
+  rollDrag = null;
+  if (!d || !d.moved) return;
+  skipClick = true;
+  makePhrase(Math.min(d.a, d.b), Math.max(d.a, d.b), !e.altKey);
+});
 roll.onclick = (e) => {
+  if (skipClick) { skipClick = false; return; }
   if (!current) return;
   const r = roll.getBoundingClientRect();
   const x = e.clientX - r.left;
   if (x < GUTTER) return;
   seek(rollStart(now()) + (x - GUTTER) / ((r.width - GUTTER) / windowSec));
 };
+
+async function makePhrase(a: number, b: number, snap: boolean) {
+  if (!current) return;
+  const tempo = current.tempo;
+  if (snap && tempo) { a = snapBeat(tempo, a, 'round'); b = snapBeat(tempo, b, 'round'); }
+  if (b - a < 0.3) return;
+  const fresh: Phrase = { id: `u${Date.now()}`, t0: a, t1: b, streak: 0, attempts: [] };
+  // Phrases it overlaps give way: trimmed, or dropped if little is left.
+  const kept: Phrase[] = [];
+  for (const q of phrases()) {
+    if (q.t1 <= a || q.t0 >= b) { kept.push(q); continue; }
+    const t = q.t0 < a ? { ...q, t1: a } : { ...q, t0: b };
+    if (t.t1 - t.t0 >= 0.5 && !(q.t0 >= a && q.t1 <= b)) kept.push(t);
+  }
+  current.phrases = [...kept, fresh].sort((x, y) => x.t0 - y.t0);
+  await updateSong(current);
+  selectPhrase(fresh.id);
+  offset = Math.max(0, a - 0.3);
+  draw();
+}
+
+async function deletePhrase() {
+  const p = selectedPhrase();
+  if (!current || !p) return;
+  const ps = phrases();
+  const i = ps.indexOf(p);
+  current.phrases = ps.filter((q) => q !== p);
+  await updateSong(current);
+  selected = (current.phrases[i] ?? current.phrases[i - 1])?.id ?? null;
+  showPhrase();
+  draw();
+}
+$('delPhrase').onclick = deletePhrase;
 function zoom(dir: number) {
   const i = ZOOMS.indexOf(windowSec);
   windowSec = ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, i + dir))];

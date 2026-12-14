@@ -15,7 +15,7 @@ export type Melody = {
 
 export const HOP = 0.01;
 /** Bump when analysis changes enough that stored songs should be re-analysed. */
-export const ANALYSIS_VERSION = 2;
+export const ANALYSIS_VERSION = 3;
 
 export type Sensitivity = 'standard' | 'sensitive' | 'very';
 export const SENSITIVITY: Record<Sensitivity, { label: string; clarity: number; gate: number; edgeClarity: number; edgeGate: number }> = {
@@ -121,7 +121,31 @@ export function analyzeVocal(
   const notes: Note[] = segmentNotes(frames, { gap: 0.08 });
   const db = Float32Array.from(rms, (r) => 20 * Math.log10(r + 1e-9));
   const shaped = addGlides(includeScoops(refineBoundaries(notes, pitch), pitch), pitch);
-  return { hop: HOP, pitch, notes: splitSyllables(shaped, pitch, db) };
+  const loudDb = 20 * Math.log10(loud + 1e-9);
+  return { hop: HOP, pitch, notes: extendOnsets(splitSyllables(shaped, pitch, db), db, loudDb) };
+}
+
+/**
+ * A line often starts breathy, on a consonant or with a quick pickup: you hear
+ * the voice before its pitch is clear enough to track. Where a note follows a
+ * rest, start it where the voice gets loud (within 20 dB of the singing,
+ * continuously, up to 0.35 s earlier) so it lines up with what you hear.
+ */
+export function extendOnsets(notes: Note[], db: Float32Array, loudDb: number): Note[] {
+  const out = notes.map((n) => ({ ...n }));
+  const floor = loudDb - 20;
+  for (let i = 0; i < out.length; i++) {
+    const n = out[i];
+    const prevEnd = i > 0 ? out[i - 1].t1 : -1;
+    if (n.t0 - prevEnd < 0.1) continue; // joined to the note before: not a fresh start
+    const i0 = Math.round(n.t0 / HOP);
+    const limit = Math.max(0, Math.round((prevEnd + 0.05) / HOP), i0 - Math.round(0.35 / HOP));
+    let k = i0;
+    while (k - 1 >= limit && db[k - 1] >= floor) k--;
+    // Loudness frames use a window centred on the frame, so they rise ~25 ms early.
+    n.t0 = Math.min(n.t0, k * HOP + 0.025);
+  }
+  return out;
 }
 
 /**

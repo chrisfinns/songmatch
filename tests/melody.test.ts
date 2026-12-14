@@ -139,3 +139,18 @@ test('repeated notes on one pitch are split at the syllable dip', () => {
   assert.ok(notes.every((q) => Math.round(q.midi) === 60));
   assert.ok(Math.abs(notes[1].t0 - 1.0) < 0.04, `second starts at ${notes[1].t0}`);
 });
+
+test('a note after a rest starts where the voice gets loud, not where pitch is clear', async () => {
+  const { analyzeVocal } = await import('../src/melody/analyze.ts');
+  const sr = 44100;
+  const x = new Float32Array(sr * 2);
+  // 0.5 s silence, 0.15 s breathy noise, then a clean 220 Hz tone.
+  let seed = 1;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+  for (let i = Math.round(0.5 * sr); i < Math.round(0.65 * sr); i++) x[i] = 0.25 * rnd();
+  for (let i = Math.round(0.65 * sr); i < Math.round(1.6 * sr); i++) x[i] = 0.4 * Math.sin((2 * Math.PI * 220 * i) / sr);
+  const { notes } = analyzeVocal([x], sr);
+  assert.ok(notes.length >= 1);
+  assert.ok(Math.abs(notes[0].t0 - 0.5) < 0.05, `starts at ${notes[0].t0}`);
+  assert.ok(Math.abs(notes[0].midi - 57) < 0.5);
+});

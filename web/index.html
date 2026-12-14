@@ -78,6 +78,7 @@
   #presult .chip { padding:2px 8px; border-radius:6px; font-size:12px; font-weight:600; }
   #presult .chip.hit { background:#1f3a29; color:#9be7b5; } #presult .chip.miss { background:#3a1f22; color:#ff9a9a; }
   #presult .note { color:var(--dim); font-size:13px; width:100%; }
+  #loopBtn.on { background:#2d4a39; border-color:#5fd38d; color:#c9f5d9; }
   .mixer { display:flex; flex-wrap:wrap; gap:8px 22px; margin:0 0 12px; color:var(--dim); font-size:13px; }
   .mixer label { display:flex; align-items:center; gap:8px; }
   .mixer input { width:130px; accent-color:var(--accent); }
@@ -160,6 +161,7 @@
           <button id="nextPhrase" title="Next phrase (])">▶</button>
           <span id="phraseInfo"></span>
           <span class="grow"></span>
+          <button id="loopBtn" disabled title="Loop this phrase with its pre-roll, just listening (O)">⟳ Loop</button>
           <button class="primary" id="practiceBtn" disabled>Practice</button>
         </div>
         <div class="prow small">
@@ -169,13 +171,25 @@
           <label>Count-in <select id="countin"><option value="1">1 beat</option><option value="2">2 beats</option><option value="4">4 beats</option></select></label>
           <label>Guide vocal on your turn <select id="guide"><option value="0">Off</option><option value="0.3">Quiet</option><option value="1">Full</option></select></label>
           <label><input type="checkbox" id="autoNext"> Next phrase once mastered</label>
+          <button id="delPhrase" disabled title="Delete this phrase (Delete)">Delete phrase</button>
           <button id="redetect" title="Find the phrases again from the melody">Re-detect phrases</button>
         </div>
-        <div id="pstatus">Pick a phrase in the strip under the waveform, then press Practice. Use headphones: the mic shouldn't hear the backing.</div>
+        <div class="prow small">
+          <button id="hearBtn" disabled title="Play your last take back (L)">▶ Hear last take</button>
+          <label>Play back <select id="hearMode">
+            <option value="take">My take only</option>
+            <option value="lr">Me left · original right</option>
+            <option value="rl">Original left · me right</option>
+            <option value="both">Me + original, centred</option>
+          </select></label>
+          <label><input type="checkbox" id="hearInst" checked> With instrumental</label>
+          <label><input type="checkbox" id="autoHear"> Play back after every take</label>
+        </div>
+        <div id="pstatus">Pick a phrase in the strip under the waveform, or drag across the piano roll to make one, then press Practice. Use headphones: the mic shouldn't hear the backing.</div>
         <div class="meter" id="meterWrap" hidden><div id="meter"></div></div>
         <div id="presult"></div>
       </div>
-      <div class="hint">Click either view to jump there. Space plays and pauses, ← → skip 5 s, + / − or pinch to zoom, T taps the beat, [ ] change phrase, H hides the melody. Double-click a fader to reset it.</div>
+      <div class="hint">Click either view to jump there; drag across the piano roll to make a phrase (Alt: no beat snap). Space plays and pauses, ← → skip 5 s, + / − or pinch to zoom, T taps the beat, [ ] change phrase, H hides the melody, L plays your last take, O loops the phrase. Double-click a fader to reset it.</div>
     </section>
   </main>
 </div>
