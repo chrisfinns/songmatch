@@ -7,6 +7,7 @@ import { beatsBetween, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
 import { gradeTake, type Grade } from './practice/grade.ts';
 import { detectPhrases, MASTERED, notesIn, record, status, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
+import { StemPlayer } from './playback/player.ts';
 import {
   clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, updateSong, usage,
   type SongMeta, type Stem,
@@ -169,9 +170,13 @@ worker.onmessage = async (e) => {
 type Mode = 'mix' | Stem;
 const actx = new AudioContext();
 let buffers: Record<Stem, AudioBuffer> | null = null;
-let sources: AudioBufferSourceNode[] = [];
+const player = new StemPlayer(actx);
+// player → mode/fader gain per stem → master. While practising the levels are set
+// per segment on the player instead, and these sit at 1.
 const gains: Record<Stem, GainNode> = { vocals: actx.createGain(), instrumental: actx.createGain() };
 const master = actx.createGain();
+player.out.vocals.connect(gains.vocals);
+player.out.instrumental.connect(gains.instrumental);
 gains.vocals.connect(master);
 gains.instrumental.connect(master);
 master.connect(actx.destination);
@@ -198,38 +203,30 @@ function toBuffer(chs: Int16Array[]): AudioBuffer {
 const heardDelay = () => (actx.outputLatency || 0) + (actx.baseLatency || 0);
 const now = () => {
   if (practice.active) return practiceTime();
-  return playing ? Math.max(offset, Math.min(offset + actx.currentTime - startedAt - heardDelay(), current?.duration ?? 0)) : offset;
+  return playing ? Math.max(offset, Math.min(offset + (actx.currentTime - startedAt - heardDelay()) * player.speed, current?.duration ?? 0)) : offset;
 };
 
 function applyMode() {
   const set = (g: GainNode, v: number) => g.gain.setTargetAtTime(v, actx.currentTime, 0.015); // no clicks
-  set(gains.vocals, mode === 'instrumental' ? 0 : levels.vocals);
-  set(gains.instrumental, mode === 'vocals' ? 0 : levels.instrumental);
+  set(gains.vocals, practice.active ? 1 : mode === 'instrumental' ? 0 : levels.vocals);
+  set(gains.instrumental, practice.active ? 1 : mode === 'vocals' ? 0 : levels.instrumental);
   set(master, levels.master);
   localStorage.setItem('songmatch-levels', JSON.stringify(levels));
   document.querySelectorAll<HTMLButtonElement>('#mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
 }
 
-function stopSources() {
-  for (const s of sources) { s.onended = null; try { s.stop(); } catch {} }
-  sources = [];
-}
+const stopSources = () => player.stop();
 
 function play() {
-  if (!buffers || !current) return;
+  if (!buffers || !current || !player.ready) return;
   if (practice.active) stopPractice();
   actx.resume();
   if (offset >= current.duration - 0.05) offset = 0;
   stopSources();
-  const when = actx.currentTime + 0.03;
-  for (const stem of ['vocals', 'instrumental'] as Stem[]) {
-    const s = actx.createBufferSource();
-    s.buffer = buffers[stem];
-    s.connect(gains[stem]);
-    s.start(when, offset);
-    sources.push(s);
-  }
-  sources[0].onended = () => { if (playing) { offset = current!.duration; pause(); } };
+  const when = actx.currentTime + player.lead;
+  player.play(when, offset, current.duration - offset, { vocals: 1, instrumental: 1 }, () => {
+    if (playing) { offset = current!.duration; pause(); }
+  });
   startedAt = when;
   playing = true;
   $('play').textContent = 'Pause';
@@ -264,6 +261,50 @@ for (const key of ['vocals', 'instrumental', 'master'] as (keyof Levels)[]) {
   input.oninput = () => { levels[key] = Number(input.value) / 100; show(); applyMode(); };
   input.ondblclick = () => { levels[key] = key === 'master' ? 0.8 : 1; input.value = String(levels[key] * 100); show(); applyMode(); };
 }
+
+// Speed: slower without changing pitch, for playback and practice. Remembered.
+const SPEEDS = [1, 0.9, 0.85, 0.8, 0.75, 0.7, 0.6, 0.5];
+const speedSel = $<HTMLSelectElement>('speed');
+const savedSpeed = Number(localStorage.getItem('songmatch-speed'));
+player.speed = SPEEDS.includes(savedSpeed) ? savedSpeed : 1;
+speedSel.value = String(player.speed);
+speedSel.onchange = () => setSpeed(Number(speedSel.value));
+
+async function setSpeed(s: number) {
+  speedSel.value = String(s);
+  localStorage.setItem('songmatch-speed', String(s));
+  if (s === player.speed) return;
+  const wasPlaying = playing, wasPractising = practice.active;
+  if (wasPractising) stopPractice();
+  else pause();
+  player.speed = s;
+  if (!(await preparePlayer())) return;
+  if (wasPlaying) play();
+  else if (wasPractising) startPractice();
+}
+
+/** Gets the player ready for the open song at the current speed (the first slow
+ *  play of a song loads it into the stretcher). False if the song changed meanwhile. */
+async function preparePlayer() {
+  const meta = current;
+  const btn = $<HTMLButtonElement>('play');
+  if (!player.ready) {
+    btn.disabled = true;
+    $('speedNote').hidden = false;
+    try {
+      await player.prepare();
+    } catch (e: any) {
+      alert(`Couldn't slow the song down here (${e?.message || e}). Playing at full speed.`);
+      player.speed = 1;
+      speedSel.value = '1';
+      localStorage.setItem('songmatch-speed', '1');
+    }
+    $('speedNote').hidden = true;
+  }
+  if (!meta || current !== meta || !buffers) return false;
+  btn.disabled = false;
+  return true;
+}
 document.addEventListener('keydown', (e) => {
   if (!current || ['INPUT', 'SELECT'].includes((e.target as HTMLElement).tagName)) return;
   if (e.code === 'Space') { e.preventDefault(); if (practice.active) stopPractice(); else playing ? pause() : play(); }
@@ -271,6 +312,10 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'h' || e.key === 'H') { hideBox.checked = !hideBox.checked; hideBox.onchange!(new Event('change')); }
   if (e.key === '[') stepPhrase(-1);
   if (e.key === ']') stepPhrase(1);
+  if (e.key === ',' || e.key === '.') {
+    const i = SPEEDS.indexOf(player.speed) + (e.key === ',' ? 1 : -1);
+    setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i))]);
+  }
   if (e.code === 'ArrowLeft') seek(now() - 5);
   if (e.code === 'ArrowRight') seek(now() + 5);
 });
@@ -295,10 +340,11 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   if (current !== meta) return; // another song was picked meanwhile
   if (!v || !i) { alert('This song’s audio is missing. Delete it and add it again.'); return; }
   buffers = { vocals: toBuffer(v), instrumental: toBuffer(i) };
+  player.setBuffers(buffers);
   peaks = computePeaks(v[0], v[1]);
   $<HTMLSelectElement>('sensitivity').value = meta.analysis?.sensitivity ?? DEFAULT_SENSITIVITY;
   view = fitView(rollStart(0), true) ?? view;
-  $<HTMLButtonElement>('play').disabled = false;
+  preparePlayer();
   if (meta.tempo === undefined) requestTempo(meta, i);
   if (!meta.phrases) { meta.phrases = detectPhrases(meta.notes, meta.tempo ?? null); updateSong(meta); }
   selected = meta.phrases[0]?.id ?? null;
@@ -525,12 +571,12 @@ for (const k of SETTINGS) {
 // Then again, until you stop.
 
 const recorder = new Recorder(actx);
-type Seg = { ctx0: number; ctx1: number; song0: number };
+type Seg = { ctx0: number; ctx1: number; song0: number; rate: number };
 const practice = { active: false, segs: [] as Seg[], timers: [] as number[], rep: 0, hold: 0 };
 let lastTake: { phraseId: string; start: number; hop: number; pitch: Float32Array; grade: Grade } | null = null;
 // Live pitch while you sing: song-time points, drawn green on pitch, red off.
 type LivePt = { t: number; midi: number };
-const live = { on: false, ctxStart: 0, songStart: 0, phraseId: '', pts: [] as LivePt[], lastAt: 0 };
+const live = { on: false, ctxStart: 0, songStart: 0, rate: 1, phraseId: '', pts: [] as LivePt[], lastAt: 0 };
 const LIVE_SIZE = 2048;
 const liveDet = new PitchDetector(actx.sampleRate, LIVE_SIZE, { minFreq: 65, maxFreq: 1100, threshold: 0.15 });
 
@@ -561,7 +607,7 @@ function liveTick() {
   const r = liveDet.detect(got.data);
   if (!r.freq || r.clarity < 0.75 || r.rms < 0.01) return;
   const ctxT = (got.frame + LIVE_SIZE / 2) / actx.sampleRate;
-  const t = live.songStart + (ctxT - live.ctxStart);
+  const t = live.songStart + (ctxT - live.ctxStart) * live.rate;
   live.pts.push({ t, midi: 69 + 12 * Math.log2(r.freq / 440) });
 }
 const clickGain = actx.createGain();
@@ -570,21 +616,15 @@ clickGain.connect(actx.destination);
 
 function practiceTime() {
   const heard = actx.currentTime - heardDelay();
-  for (const s of practice.segs) if (heard >= s.ctx0 && heard <= s.ctx1) return (practice.hold = s.song0 + heard - s.ctx0);
+  for (const s of practice.segs) if (heard >= s.ctx0 && heard <= s.ctx1) return (practice.hold = s.song0 + (heard - s.ctx0) * s.rate);
   return practice.hold;
 }
 
+/** Plays song time [from, from + dur) at ctx time `when`; returns when it ends. */
 function playSeg(when: number, from: number, dur: number, vocal: number, inst: number) {
-  for (const [stem, level] of [['vocals', vocal], ['instrumental', inst]] as [Stem, number][]) {
-    const src = actx.createBufferSource();
-    src.buffer = buffers![stem];
-    const g = actx.createGain();
-    g.gain.value = level;
-    src.connect(g).connect(master);
-    src.start(when, from, dur);
-    sources.push(src);
-  }
-  practice.segs.push({ ctx0: when, ctx1: when + dur, song0: from });
+  const end = player.play(when, from, dur, { vocals: vocal, instrumental: inst });
+  practice.segs.push({ ctx0: when, ctx1: end, song0: from, rate: player.speed });
+  return end;
 }
 
 function click(when: number, accent: boolean) {
@@ -614,7 +654,9 @@ async function startPractice() {
     pstatus(`Can't use the microphone: ${e?.message || e}. Allow it in the browser's site settings.`);
     return;
   }
+  if (!(await preparePlayer())) return;
   practice.active = true;
+  applyMode();
   $('practiceBtn').textContent = 'Stop';
   rep();
   loop();
@@ -623,6 +665,7 @@ async function startPractice() {
 function stopPractice() {
   if (!practice.active) return;
   practice.active = false;
+  applyMode();
   practice.timers.forEach(clearTimeout);
   practice.timers = [];
   practice.segs = [];
@@ -651,23 +694,25 @@ function rep() {
   const listenDur = p.t1 - from;
   const turnDur = p.t1 + 0.4 - from;
 
-  const T0 = actx.currentTime + 0.15;
+  // Song times above; ctx times below, which run 1/speed as long when slowed down.
+  const rate = player.speed;
+  const T0 = actx.currentTime + Math.max(0.15, player.lead);
   practice.hold = from;
-  playSeg(T0, from, listenDur, levels.vocals, levels.instrumental);
-  pstatus('Listen…');
+  const listenEnd = playSeg(T0, from, listenDur, levels.vocals, levels.instrumental);
+  pstatus(rate === 1 ? 'Listen…' : `Listen… (${Math.round(rate * 100)}% speed)`);
 
-  const clickStart = T0 + listenDur + 0.3;
-  for (let k = 0; k < count; k++) click(clickStart + k * P, k === 0);
+  const beatCtx = P / rate;
+  const clickStart = listenEnd + 0.3;
+  for (let k = 0; k < count; k++) click(clickStart + k * beatCtx, k === 0);
   later(clickStart - 0.1, () => pstatus(`Your turn in ${count}…`));
-  const turn = clickStart + count * P;
+  const turn = clickStart + count * beatCtx;
   later(turn - 0.25, () => {
     recorder.begin();
-    Object.assign(live, { on: true, ctxStart: turn + heardDelay() + recorder.inputLatency, songStart: from, phraseId: p.id, pts: [] });
+    Object.assign(live, { on: true, ctxStart: turn + heardDelay() + recorder.inputLatency, songStart: from, rate, phraseId: p.id, pts: [] });
   });
-  playSeg(turn, from, turnDur, guide * levels.vocals, levels.instrumental);
-  later(turn + Math.max(0, p.t0 - from - 0.2), () => { pstatus('Sing!', true); $('meterWrap').hidden = false; });
+  const turnEnd = playSeg(turn, from, turnDur, guide * levels.vocals, levels.instrumental);
+  later(turn + Math.max(0, (p.t0 - from) / rate - 0.2), () => { pstatus('Sing!', true); $('meterWrap').hidden = false; });
 
-  const turnEnd = turn + turnDur;
   const lat = heardDelay() + recorder.inputLatency; // you hear late, and the mic hears you late
   later(turnEnd + lat + 0.05, () => {
     $('meterWrap').hidden = true;
@@ -678,12 +723,12 @@ function rep() {
     const audio = recorder.end(windowStart, turnEnd + lat);
     pstatus('Scoring…');
     const id = `${p.id}:${++practice.rep}`;
-    takes.set(id, { phraseId: p.id, start: from });
+    takes.set(id, { phraseId: p.id, start: from, rate });
     analyser.postMessage({ type: 'take', id, audio, sampleRate: actx.sampleRate }, [audio.buffer]);
   });
 }
 
-const takes = new Map<string, { phraseId: string; start: number }>();
+const takes = new Map<string, { phraseId: string; start: number; rate: number }>();
 
 async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: number }) {
   const info = takes.get(m.id);
@@ -691,12 +736,12 @@ async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: 
   if (!info || !current || !practice.active) return;
   const p = phrases().find((q) => q.id === info.phraseId);
   if (!p) return;
-  // Take time → song time; keep what you sang around the phrase.
+  // Take time → song time (sung slower when slowed down); keep what you sang around the phrase.
   const sung = m.notes
-    .map((n) => ({ ...n, t0: n.t0 + info.start, t1: n.t1 + info.start }))
+    .map((n) => ({ ...n, t0: info.start + n.t0 * info.rate, t1: info.start + n.t1 * info.rate }))
     .filter((n) => n.t1 > p.t0 - 0.4 && n.t0 < p.t1 + 0.4);
   const grade = gradeTake(notesIn(current.notes, p), sung);
-  lastTake = { phraseId: p.id, start: info.start, hop: m.hop, pitch: m.pitch, grade };
+  lastTake = { phraseId: p.id, start: info.start, hop: m.hop * info.rate, pitch: m.pitch, grade };
   const updated = record(p, grade.score);
   await savePhrase(updated);
   showResult(grade, updated);
@@ -731,6 +776,7 @@ function closeSong() {
   pause();
   current = null;
   buffers = null;
+  player.setBuffers(null);
   $('song').hidden = true;
   $('placeholder').hidden = false;
 }

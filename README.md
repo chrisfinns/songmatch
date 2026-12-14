@@ -63,3 +63,9 @@ IndexedDB `songmatch`: `songs` (title, length, pitch track, notes) and `audio`
 - **Hide melody (H)**: target notes are hidden, but your own pitch line still shows, coloured **green** on pitch, **yellow** within a semitone, **red** off, **grey** where there's no note. It draws live while you sing.
 - Phrase lane: grey = not tried, red = needs practice, green = 3 passes (80%+) in a row.
 - Tempo: detected from the instrumental; ½× / 2× fix half or double time, **T** taps the beat to line up bar lines.
+
+## Speed
+
+- **Speed** (by the mix buttons, or **,** slower / **.** faster): 100% down to 50%, same pitch. Playback and practice both use it; the count-in clicks at the slowed tempo, and a take sung slow is graded against the song's own timing.
+- At 100% the stems play untouched. Slower, both stems go through one [Signalsmith Stretch](https://www.npmjs.com/package/signalsmith-stretch) node (MIT, WASM in an AudioWorklet), so they stay locked together. It loads the first time you pick a slower speed.
+- `scripts/stretch.mjs` copies it into `dist/` with one fix: its `schedule()` threw away a queued start as soon as a stop was queued after it.

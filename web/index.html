@@ -78,6 +78,9 @@
   #presult .chip { padding:2px 8px; border-radius:6px; font-size:12px; font-weight:600; }
   #presult .chip.hit { background:#1f3a29; color:#9be7b5; } #presult .chip.miss { background:#3a1f22; color:#ff9a9a; }
   #presult .note { color:var(--dim); font-size:13px; width:100%; }
+  .speed { color:var(--dim); font-size:13px; display:flex; align-items:center; gap:6px; }
+  .speed select { font:inherit; background:#252a31; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
+  #speedNote { color:var(--accent); }
   .mixer { display:flex; flex-wrap:wrap; gap:8px 22px; margin:0 0 12px; color:var(--dim); font-size:13px; }
   .mixer label { display:flex; align-items:center; gap:8px; }
   .mixer input { width:130px; accent-color:var(--accent); }
@@ -129,6 +132,16 @@
           <button data-mode="vocals">Vocal</button>
           <button data-mode="instrumental">Instrumental</button>
         </div>
+        <label class="speed" title="Slow the song down without changing its pitch. Practice uses it too. (, slower · . faster)">Speed <select id="speed">
+          <option value="1">100%</option>
+          <option value="0.9">90%</option>
+          <option value="0.85">85%</option>
+          <option value="0.8">80%</option>
+          <option value="0.75">75%</option>
+          <option value="0.7">70%</option>
+          <option value="0.6">60%</option>
+          <option value="0.5">50%</option>
+        </select><span id="speedNote" hidden>Preparing…</span></label>
       </div>
       <div class="mixer">
         <label>Vocal <input type="range" id="lvl-vocals" min="0" max="150" step="1"><output id="lvl-vocals-out"></output></label>
@@ -175,7 +188,7 @@
         <div class="meter" id="meterWrap" hidden><div id="meter"></div></div>
         <div id="presult"></div>
       </div>
-      <div class="hint">Click either view to jump there. Space plays and pauses, ← → skip 5 s, + / − or pinch to zoom, T taps the beat, [ ] change phrase, H hides the melody. Double-click a fader to reset it.</div>
+      <div class="hint">Click either view to jump there. Space plays and pauses, ← → skip 5 s, + / − or pinch to zoom, T taps the beat, [ ] change phrase, H hides the melody, , and . change the speed. Double-click a fader to reset it.</div>
     </section>
   </main>
 </div>

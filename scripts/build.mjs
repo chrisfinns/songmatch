@@ -1,6 +1,7 @@
 // Bundles the app into dist/ (what Vercel serves). No framework, just esbuild.
 import { build } from 'esbuild';
 import { cpSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { writeStretch } from './stretch.mjs';
 
 rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist/ort', { recursive: true });
@@ -22,6 +23,9 @@ const ortDist = 'node_modules/onnxruntime-web/dist';
 for (const f of readdirSync(ortDist)) {
   if (/^ort-wasm.*\.(wasm|mjs)$/.test(f)) cpSync(`${ortDist}/${f}`, `dist/ort/${f}`);
 }
+
+// The time-stretcher for slowed-down playback, loaded only when it's used.
+writeStretch('dist/signalsmith-stretch.mjs');
 
 // The model, in parts (see model/manifest.json).
 cpSync('model', 'dist/models', { recursive: true });
