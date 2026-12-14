@@ -162,8 +162,14 @@ const actx = new AudioContext();
 let buffers: Record<Stem, AudioBuffer> | null = null;
 let sources: AudioBufferSourceNode[] = [];
 const gains: Record<Stem, GainNode> = { vocals: actx.createGain(), instrumental: actx.createGain() };
-gains.vocals.connect(actx.destination);
-gains.instrumental.connect(actx.destination);
+const master = actx.createGain();
+gains.vocals.connect(master);
+gains.instrumental.connect(master);
+master.connect(actx.destination);
+
+// Fader levels, 0–1.5 (1 = as split), remembered between visits.
+type Levels = { vocals: number; instrumental: number; master: number };
+const levels: Levels = { vocals: 1, instrumental: 1, master: 0.8, ...JSON.parse(localStorage.getItem('songmatch-levels') || '{}') };
 let mode: Mode = 'mix';
 let playing = false;
 let offset = 0; // song time when paused, or when playback started
@@ -185,8 +191,11 @@ const now = () =>
   playing ? Math.max(offset, Math.min(offset + actx.currentTime - startedAt - heardDelay(), current?.duration ?? 0)) : offset;
 
 function applyMode() {
-  gains.vocals.gain.value = mode === 'instrumental' ? 0 : 1;
-  gains.instrumental.gain.value = mode === 'vocals' ? 0 : 1;
+  const set = (g: GainNode, v: number) => g.gain.setTargetAtTime(v, actx.currentTime, 0.015); // no clicks
+  set(gains.vocals, mode === 'instrumental' ? 0 : levels.vocals);
+  set(gains.instrumental, mode === 'vocals' ? 0 : levels.instrumental);
+  set(master, levels.master);
+  localStorage.setItem('songmatch-levels', JSON.stringify(levels));
   document.querySelectorAll<HTMLButtonElement>('#mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
 }
 
@@ -234,6 +243,15 @@ $('play').onclick = () => (playing ? pause() : play());
 document.querySelectorAll<HTMLButtonElement>('#mode button').forEach((b) => {
   b.onclick = () => { mode = b.dataset.mode as Mode; applyMode(); };
 });
+for (const key of ['vocals', 'instrumental', 'master'] as (keyof Levels)[]) {
+  const input = $<HTMLInputElement>(`lvl-${key}`);
+  const out = $(`lvl-${key}-out`);
+  const show = () => (out.textContent = `${Math.round(levels[key] * 100)}%`);
+  input.value = String(Math.round(levels[key] * 100));
+  show();
+  input.oninput = () => { levels[key] = Number(input.value) / 100; show(); applyMode(); };
+  input.ondblclick = () => { levels[key] = key === 'master' ? 0.8 : 1; input.value = String(levels[key] * 100); show(); applyMode(); };
+}
 document.addEventListener('keydown', (e) => {
   if (!current || (e.target as HTMLElement).tagName === 'INPUT') return;
   if (e.code === 'Space') { e.preventDefault(); playing ? pause() : play(); }
