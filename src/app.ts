@@ -599,20 +599,20 @@ function offTarget(t: number, midi: number): number | null {
 }
 function matchColour(t: number, midi: number) {
   const d = offTarget(t, midi);
-  if (d === null) return 'rgba(200,205,215,0.45)';
+  if (d === null) return 'rgba(220,225,235,0.8)';
   const L = level();
-  return d <= L.full ? '#7be0a5' : d < L.zero ? '#f2c46d' : '#f07167';
+  return d <= L.full ? '#57f0a0' : d < L.zero ? '#ffc94d' : '#ff6464';
 }
 
 function liveTick() {
   if (!live.on || !recorder.recording) return;
   const now = performance.now();
-  if (now - live.lastAt < 25) return;
+  if (now - live.lastAt < 12) return;
   live.lastAt = now;
   const got = recorder.latest(LIVE_SIZE);
   if (!got) return;
   const r = liveDet.detect(got.data);
-  if (!r.freq || r.clarity < 0.85 || r.rms < 0.01) return;
+  if (!r.freq || r.clarity < 0.8 || r.rms < 0.006) return;
   const ctxT = (got.frame + LIVE_SIZE / 2) / actx.sampleRate;
   const t = live.songStart + (ctxT - live.ctxStart);
   live.pts.push({ t, midi: 69 + 12 * Math.log2(r.freq / 440) });
@@ -1122,27 +1122,42 @@ function drawRoll(t: number) {
       prev = q; prevM = m;
     }
     if (run.length > 1) runs.push(run);
-    g.lineJoin = g.lineCap = 'round';
+    // Light smoothing (3-point median, then mean) so it reads as one line.
     for (const r of runs) {
-      // Dark halo so it reads over the melody ribbon.
-      g.strokeStyle = 'rgba(8,10,14,0.65)';
-      g.lineWidth = 4.5;
-      g.beginPath();
-      r.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));
+      const y = r.map((p) => p.y);
+      const med = y.map((_, i) => [y[Math.max(0, i - 1)], y[i], y[Math.min(y.length - 1, i + 1)]].sort((a, b) => a - b)[1]);
+      r.forEach((p, i) => (p.y = (med[Math.max(0, i - 1)] + med[i] + med[Math.min(med.length - 1, i + 1)]) / 3));
+    }
+    g.lineJoin = g.lineCap = 'round';
+    const path = (r: { x: number; y: number }[]) => { g.beginPath(); r.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y))); };
+    for (const r of runs) {
+      // Dark outline so it stands off the melody ribbon.
+      g.strokeStyle = 'rgba(6,8,12,0.75)';
+      g.lineWidth = 7;
+      path(r);
       g.stroke();
-      g.lineWidth = 2;
-      for (let i = 1; i < r.length; i++) {
-        g.strokeStyle = r[i].c;
-        g.beginPath();
-        g.moveTo(r[i - 1].x, r[i - 1].y);
-        g.lineTo(r[i].x, r[i].y);
+    }
+    for (const r of runs) {
+      // Coloured by match, with a soft glow; segments grouped by colour.
+      let i = 1;
+      while (i < r.length) {
+        const c = r[i].c;
+        let j = i;
+        while (j + 1 < r.length && r[j + 1].c === c) j++;
+        g.shadowColor = c;
+        g.shadowBlur = 8;
+        g.strokeStyle = c;
+        g.lineWidth = 3.5;
+        path(r.slice(i - 1, j + 1));
         g.stroke();
+        i = j + 1;
       }
     }
+    g.shadowBlur = 0;
     g.lineJoin = 'miter';
     g.lineCap = 'butt';
   };
-  if (live.on && ph && live.phraseId === ph.id) drawSung(live.pts, 0.08);
+  if (live.on && ph && live.phraseId === ph.id) drawSung(live.pts, 0.1);
   else if (lastTake && ph && lastTake.phraseId === ph.id) {
     const lt = lastTake;
     const pts: LivePt[] = [];
