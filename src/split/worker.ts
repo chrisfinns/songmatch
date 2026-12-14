@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 // Runs the vocal/instrumental split off the main thread.
-// Messages in:  { type: 'split', left, right, sampleRate, modelUrls }
+// Messages in:  { type: 'split', left, right, sampleRate, modelBase }
 // Messages out: { type: 'status' | 'progress' | 'done' | 'error', ... }
 
 import * as ort from 'onnxruntime-web';
@@ -12,54 +12,54 @@ const CACHE = 'songmatch-model-v1';
 
 const post = (msg: any, transfer: Transferable[] = []) => (self as any).postMessage(msg, transfer);
 
-async function fetchModel(urls: string[]): Promise<{ weights: ArrayBuffer; from: string; cached: boolean }> {
+/**
+ * The model is stored as parts (GitHub refuses files over 100 MB), listed in
+ * manifest.json. Fetch them, join them, check the SHA-256, cache the result.
+ */
+async function fetchModel(base: string): Promise<{ weights: ArrayBuffer; cached: boolean }> {
+  const manifest = await (await fetch(`${base}manifest.json`, { cache: 'no-cache' })).json();
+  const key = `${base}${manifest.name}-${manifest.sha256}.onnx`;
   const cache = await caches.open(CACHE);
-  for (const url of urls) {
-    const hit = await cache.match(url);
-    if (hit) return { weights: await hit.arrayBuffer(), from: url, cached: true };
-  }
-  let lastErr: unknown;
-  for (const url of urls) {
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-      const total = Number(res.headers.get('content-length')) || 0;
-      const reader = res.body!.getReader();
-      const parts: Uint8Array[] = [];
-      let got = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        parts.push(value);
-        got += value.length;
-        post({ type: 'status', text: `Downloading model… ${(got / 1e6).toFixed(0)}${total ? ` / ${(total / 1e6).toFixed(0)}` : ''} MB` });
-      }
-      const buf = new Uint8Array(got);
-      let o = 0;
-      for (const p of parts) { buf.set(p, o); o += p.length; }
-      await cache.put(url, new Response(buf.slice()));
-      return { weights: buf.buffer, from: url, cached: false };
-    } catch (e) {
-      lastErr = e;
-      console.warn(`model fetch failed: ${url}`, e);
+  const hit = await cache.match(key);
+  if (hit) return { weights: await hit.arrayBuffer(), cached: true };
+
+  const buf = new Uint8Array(manifest.size);
+  let got = 0;
+  for (const part of manifest.parts as string[]) {
+    const res = await fetch(base + part);
+    if (!res.ok) throw new Error(`model part ${part}: ${res.status} ${res.statusText}`);
+    const reader = res.body!.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (got + value.length > buf.length) throw new Error('model parts are larger than the manifest says');
+      buf.set(value, got);
+      got += value.length;
+      post({ type: 'status', text: `Downloading model… ${(got / 1e6).toFixed(0)} / ${(manifest.size / 1e6).toFixed(0)} MB` });
     }
   }
-  throw new Error(`Could not load the model from any source (${String(lastErr)})`);
+  if (got !== manifest.size) throw new Error(`model download incomplete (${got} of ${manifest.size} bytes)`);
+  post({ type: 'status', text: 'Checking model…' });
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+  const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+  if (hex !== manifest.sha256) throw new Error('model checksum mismatch: the parts are corrupt or out of date');
+  await cache.put(key, new Response(buf));
+  return { weights: buf.buffer, cached: false };
 }
 
 self.addEventListener('message', async (e: MessageEvent) => {
   if (e.data.type !== 'split') return;
-  const { left, right, sampleRate, modelUrls, preferGpu } = e.data;
+  const { left, right, sampleRate, modelBase, preferGpu } = e.data;
   try {
     const timings: Record<string, number> = {};
     if (!model) {
       ort.env.wasm.numThreads = Math.max(1, Math.min(8, navigator.hardwareConcurrency || 4));
       let t = performance.now();
       post({ type: 'status', text: 'Loading model…' });
-      const { weights, from, cached } = await fetchModel(modelUrls);
+      const { weights, cached } = await fetchModel(new URL(modelBase, self.location.href).href);
       timings.download = performance.now() - t;
       t = performance.now();
-      post({ type: 'status', text: `Starting the model (${cached ? 'cached' : 'downloaded'} from ${from})…` });
+      post({ type: 'status', text: `Starting the model (${cached ? 'from cache' : 'downloaded'})…` });
       model = await ONNXHTDemucs.init(weights, { preferGpu });
       timings.init = performance.now() - t;
     }

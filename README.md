@@ -10,7 +10,6 @@ instrumental in the browser and reports how long it took.
 
 ```bash
 npm install
-npm run fetch-model   # one time: ~175 MB Demucs weights into models/ (gitignored)
 npm run dev           # http://localhost:5173
 ```
 
@@ -27,8 +26,10 @@ which multi-threaded WASM needs. `vercel.json` sets the same headers in producti
 - Runs in a Web Worker on onnxruntime-web: WebGPU when the browser has a GPU adapter,
   otherwise multi-threaded WASM on the CPU.
 - The model is cached in the browser (Cache Storage) after the first download.
-- Without a local `models/` copy (e.g. on Vercel), it loads the weights from the
-  demucs-js GitHub Pages site.
+- The weights (174 MB) live in this repo as two ~87 MB parts in `model/`, because GitHub
+  refuses files over 100 MB. The worker fetches both, joins them and checks the SHA-256
+  from `model/manifest.json`. To re-split after changing the model:
+  `split -n 2 -d -a 1 htdemucs.onnx model/htdemucs.onnx.part` and update the manifest.
 
 ## Measured
 

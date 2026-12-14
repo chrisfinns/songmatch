@@ -1,6 +1,6 @@
 // Bundles the app into dist/ (what Vercel serves). No framework, just esbuild.
 import { build } from 'esbuild';
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 
 rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist/ort', { recursive: true });
@@ -23,8 +23,5 @@ for (const f of readdirSync(ortDist)) {
   if (/^ort-wasm.*\.(wasm|mjs)$/.test(f)) cpSync(`${ortDist}/${f}`, `dist/ort/${f}`);
 }
 
-// Local copy of the model, if fetched (too big to commit or deploy).
-if (existsSync('models/htdemucs.onnx')) {
-  mkdirSync('dist/models', { recursive: true });
-  cpSync('models/htdemucs.onnx', 'dist/models/htdemucs.onnx');
-}
+// The model, in parts (see model/manifest.json).
+cpSync('model', 'dist/models', { recursive: true });

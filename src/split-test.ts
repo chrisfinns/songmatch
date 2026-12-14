@@ -2,10 +2,7 @@
 
 import { samplesToWav } from './split/wav-utils.ts';
 
-const MODEL_URLS = [
-  './models/htdemucs.onnx', // present in local dev after `npm run fetch-model`
-  'https://bakkot.github.io/demucs-js/htdemucs.onnx',
-];
+const MODEL_BASE = './models/'; // manifest.json + parts, copied from model/ at build
 const RATE = 44100; // the model's sample rate
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -73,7 +70,7 @@ go.onclick = async () => {
     run.duration = left.length / RATE;
 
     worker.postMessage(
-      { type: 'split', left, right, sampleRate: RATE, modelUrls: MODEL_URLS, preferGpu: $<HTMLInputElement>('gpu').checked },
+      { type: 'split', left, right, sampleRate: RATE, modelBase: MODEL_BASE, preferGpu: $<HTMLInputElement>('gpu').checked },
       [left.buffer, right.buffer],
     );
   } catch (e: any) {

@@ -1,0 +1,9 @@
+{
+  "name": "htdemucs",
+  "size": 174263526,
+  "sha256": "da9e5101ee0804d04933974b59d8aae9c862e80e14f2f24e7c74cae76bdbe748",
+  "parts": [
+    "htdemucs.onnx.part0",
+    "htdemucs.onnx.part1"
+  ]
+}
