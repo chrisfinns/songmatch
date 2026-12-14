@@ -4,11 +4,11 @@ import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 
-const PORT = Number(process.env.PORT) || 5173;
+const FIRST_PORT = Number(process.env.PORT) || 5173;
 const ROOT = 'dist';
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.json': 'application/json', '.map': 'application/json', '.onnx': 'application/octet-stream' };
 
-createServer((req, res) => {
+const server = createServer((req, res) => {
   let path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
   if (path.endsWith('/')) path += 'index.html';
   const file = join(ROOT, path);
@@ -22,4 +22,15 @@ createServer((req, res) => {
     'Cache-Control': 'no-store',
   });
   createReadStream(file).pipe(res);
-}).listen(PORT, () => console.log(`\n  SongMatch at http://localhost:${PORT}/\n`));
+});
+
+// If the port is taken (an old server still running), use the next one.
+let port = FIRST_PORT;
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE' && port < FIRST_PORT + 10) {
+    console.log(`  Port ${port} is in use (another server still running?), trying ${port + 1}`);
+    server.listen(++port);
+  } else throw e;
+});
+server.on('listening', () => console.log(`\n  SongMatch at http://localhost:${port}/\n`));
+server.listen(port);
