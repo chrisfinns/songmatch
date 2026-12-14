@@ -3,6 +3,8 @@
 // finds the melody in the vocal.
 // Messages in:  { type: 'split', left, right, sampleRate, modelBase, preferGpu, analyze, sensitivity }
 //               { type: 'analyze', id, vocals: Int16Array[], sampleRate, sensitivity } → { type: 'analyzed', id, melody }
+//               { type: 'tempo', id, channels: Int16Array[], sampleRate } → { type: 'tempo', id, tempo }
+//               { type: 'take', id, audio: Float32Array, sampleRate } → { type: 'take', id, notes, pitch, hop }
 // Messages out: { type: 'status' | 'progress' | 'done' | 'error', ... }
 //   done: { vocals: Int16Array[2], instrumental: Int16Array[2], melody?, timings, backend }
 
@@ -11,6 +13,7 @@ import { separateTracks } from './apply.ts';
 import { ONNXHTDemucs } from './onnx-htdemucs.ts';
 import { analyzeVocal } from '../melody/analyze.ts';
 import { MODEL_CACHE } from '../store.ts';
+import { estimateTempo } from '../melody/tempo.ts';
 
 let model: ONNXHTDemucs | undefined;
 const CACHE = MODEL_CACHE;
@@ -61,6 +64,18 @@ self.addEventListener('message', async (e: MessageEvent) => {
     } catch (err: any) {
       post({ type: 'analyzed', id, error: String(err?.message || err) });
     }
+    return;
+  }
+  if (e.data.type === 'tempo') {
+    const { id, channels, sampleRate } = e.data;
+    const chs = (channels as Int16Array[]).map((c) => Float32Array.from(c, (v) => v / 0x8000));
+    post({ type: 'tempo', id, tempo: estimateTempo(chs, sampleRate) });
+    return;
+  }
+  if (e.data.type === 'take') {
+    const { id, audio, sampleRate } = e.data;
+    const m = analyzeVocal([audio], sampleRate, undefined, 'sensitive');
+    post({ type: 'take', id, notes: m.notes, pitch: m.pitch, hop: m.hop });
     return;
   }
   if (e.data.type !== 'split') return;
@@ -116,10 +131,11 @@ self.addEventListener('message', async (e: MessageEvent) => {
       );
       timings.melody = performance.now() - t;
     }
+    const tempo = analyze ? estimateTempo(inst, sampleRate) : null;
     const voc = tracks.vocals.channelData.map(toInt16);
     const ins = inst.map(toInt16);
     post(
-      { type: 'done', vocals: voc, instrumental: ins, melody, timings, backend: model.backend },
+      { type: 'done', vocals: voc, instrumental: ins, melody, tempo, timings, backend: model.backend },
       [...voc, ...ins].map((a) => a.buffer),
     );
   } catch (err: any) {

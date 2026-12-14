@@ -5,6 +5,8 @@
 //   audio:  { channels: Int16Array[] }, keyed by `${id}:vocals` / `${id}:instrumental`
 
 import type { Note, Sensitivity } from './melody/analyze.ts';
+import type { Tempo } from './melody/tempo.ts';
+import type { Phrase } from './practice/phrases.ts';
 
 export type SongMeta = {
   id: string;
@@ -18,6 +20,9 @@ export type SongMeta = {
   notes: Note[];
   /** How the melody was found; songs from before this field are re-analysed. */
   analysis?: { version: number; sensitivity: Sensitivity };
+  /** Beat grid; null if none was found. `tapped` once you've aligned it by hand. */
+  tempo?: (Tempo & { version: number; tapped?: boolean }) | null;
+  phrases?: Phrase[];
 };
 export type Stem = 'vocals' | 'instrumental';
 export const STEMS: Stem[] = ['vocals', 'instrumental'];

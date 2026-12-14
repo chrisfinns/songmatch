@@ -59,6 +59,25 @@
   #analysing { color:var(--accent); }
   #zoomLabel { min-width:34px; text-align:center; font-variant-numeric:tabular-nums; }
   .hint { color:var(--dim); font-size:12px; margin-top:8px; }
+  #lane { height:26px; cursor:pointer; margin:-4px 0 10px; }
+  .rollbar #tempo { color:var(--text); font-variant-numeric:tabular-nums; }
+  #practice { margin-top:12px; }
+  .prow { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+  .prow.small { margin-top:10px; color:var(--dim); font-size:13px; }
+  .prow.small button { padding:2px 9px; }
+  .prow.small select { font:inherit; background:#252a31; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:2px 4px; }
+  .prow .grow { flex:1; }
+  #phraseInfo { color:var(--dim); font-size:13px; }
+  #pstatus { margin-top:12px; font-size:15px; min-height:1.5em; }
+  #pstatus.sing { color:#ffd166; font-weight:600; }
+  .meter { height:6px; background:#252a31; border-radius:3px; overflow:hidden; margin-top:6px; max-width:320px; }
+  #meter { height:100%; width:0; background:var(--accent); transition:width 60ms linear; }
+  #presult { margin-top:10px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  #presult .score { font-size:26px; font-weight:700; margin-right:8px; }
+  #presult .pass { color:var(--accent); } #presult .fail { color:var(--bad); }
+  #presult .chip { padding:2px 8px; border-radius:6px; font-size:12px; font-weight:600; }
+  #presult .chip.hit { background:#1f3a29; color:#9be7b5; } #presult .chip.miss { background:#3a1f22; color:#ff9a9a; }
+  #presult .note { color:var(--dim); font-size:13px; width:100%; }
   .mixer { display:flex; flex-wrap:wrap; gap:8px 22px; margin:0 0 12px; color:var(--dim); font-size:13px; }
   .mixer label { display:flex; align-items:center; gap:8px; }
   .mixer input { width:130px; accent-color:var(--accent); }
@@ -117,6 +136,7 @@
         <label>Master <input type="range" id="lvl-master" min="0" max="150" step="1"><output id="lvl-master-out"></output></label>
       </div>
       <canvas id="overview"></canvas>
+      <canvas id="lane" title="Phrases: grey = not tried, red = still practising, green = mastered. Click one to select it."></canvas>
       <div class="rollbar">Zoom <button id="zoomIn" title="Zoom in (+)">+</button><span id="zoomLabel">6 s</span><button id="zoomOut" title="Zoom out (−)">−</button>
         <span class="sep"></span>
         <label>Pitch detection <select id="sensitivity">
@@ -125,9 +145,37 @@
           <option value="very">Very sensitive</option>
         </select></label>
         <span id="analysing" hidden>Analysing…</span>
+        <span class="sep"></span>
+        <label title="Hide the melody so you sing it from memory (H)"><input type="checkbox" id="hideMelody"> Hide melody</label>
+        <span class="sep"></span>
+        <span id="tempo" title="Detected tempo. Tap along to the beat while it plays (or press T) to line the grid up.">♩ –</span>
+        <button id="tempoHalf" title="Half the tempo">½×</button><button id="tempoDouble" title="Double the tempo">2×</button>
+        <button id="tap" title="Tap on the beat while playing (T)">Tap</button>
       </div>
       <canvas id="roll"></canvas>
-      <div class="hint">Click either view to jump there. Space plays and pauses, ← → skip 5 s, + / − or pinch to zoom. Double-click a fader to reset it.</div>
+      <div class="card" id="practice">
+        <div class="prow">
+          <button id="prevPhrase" title="Previous phrase ([)">◀</button>
+          <b id="phraseName">No phrase selected</b>
+          <button id="nextPhrase" title="Next phrase (])">▶</button>
+          <span id="phraseInfo"></span>
+          <span class="grow"></span>
+          <button class="primary" id="practiceBtn" disabled>Practice</button>
+        </div>
+        <div class="prow small">
+          <span>In <button data-adj="t0:-1" title="One beat earlier">−</button><button data-adj="t0:1" title="One beat later">+</button></span>
+          <span>Out <button data-adj="t1:-1" title="One beat earlier">−</button><button data-adj="t1:1" title="One beat later">+</button></span>
+          <label>Pre-roll <select id="preroll"><option value="0">None</option><option value="2">2 beats</option><option value="4">1 bar</option><option value="8">2 bars</option></select></label>
+          <label>Count-in <select id="countin"><option value="1">1 beat</option><option value="2">2 beats</option><option value="4">4 beats</option></select></label>
+          <label>Guide vocal on your turn <select id="guide"><option value="0">Off</option><option value="0.3">Quiet</option><option value="1">Full</option></select></label>
+          <label><input type="checkbox" id="autoNext"> Next phrase once mastered</label>
+          <button id="redetect" title="Find the phrases again from the melody">Re-detect phrases</button>
+        </div>
+        <div id="pstatus">Pick a phrase in the strip under the waveform, then press Practice. Use headphones: the mic shouldn't hear the backing.</div>
+        <div class="meter" id="meterWrap" hidden><div id="meter"></div></div>
+        <div id="presult"></div>
+      </div>
+      <div class="hint">Click either view to jump there. Space plays and pauses, ← → skip 5 s, + / − or pinch to zoom, T taps the beat, [ ] change phrase, H hides the melody. Double-click a fader to reset it.</div>
     </section>
   </main>
 </div>
