@@ -30,14 +30,16 @@ const server = createServer((req, res) => {
 // already running there, it is serving dist/, which we just rebuilt, so reuse it.
 server.on('error', async (e) => {
   if (e.code !== 'EADDRINUSE') throw e;
-  const ours = await fetch(`http://localhost:${PORT}/`, { method: 'HEAD' })
+  // Time-limited: a server that was paused (Ctrl+Z) holds the port but never answers.
+  const ours = await fetch(`http://localhost:${PORT}/`, { method: 'HEAD', signal: AbortSignal.timeout(1500) })
     .then((r) => r.headers.get('x-songmatch') === '1')
     .catch(() => false);
   if (ours) {
     console.log(`\n  SongMatch is already running at http://localhost:${PORT}/ and now serves this build. Reload the page.\n`);
     process.exit(0);
   }
-  console.error(`\n  Port ${PORT} is used by another program. Stop it with:  lsof -ti :${PORT} | xargs kill\n` +
+  console.error(`\n  Port ${PORT} is held by another program, or by an old server that isn't answering\n` +
+    `  (paused with Ctrl+Z?). Stop it with:  lsof -ti :${PORT} | xargs kill -9\n` +
     `  (Use the same port every time: songs are saved per address, so another port shows an empty library.)\n`);
   process.exit(1);
 });
