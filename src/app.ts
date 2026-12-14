@@ -1,13 +1,14 @@
 // SongMatch app shell: library, adding songs (split + melody), playback, and
 // the waveform / piano-roll views.
 
-import { addGlides, cleanPitch, includeScoops, type Note } from './melody/analyze.ts';
+import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
 import {
-  clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, usage,
+  clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, updateSong, usage,
   type SongMeta, type Stem,
 } from './store.ts';
 
 const RATE = 44100;
+const DEFAULT_SENSITIVITY: Sensitivity = 'sensitive';
 const MODEL_BASE = './models/';
 const MODEL_MB = 174;
 const NOTE_NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
@@ -105,7 +106,7 @@ addFile.onchange = async () => {
     const right = (buf.numberOfChannels > 1 ? buf.getChannelData(1) : buf.getChannelData(0)).slice(0, n);
     pending = { title: file.name.replace(/\.[^.]+$/, ''), duration: n / RATE };
     worker.postMessage(
-      { type: 'split', left, right, sampleRate: RATE, modelBase: MODEL_BASE, preferGpu: true, analyze: true },
+      { type: 'split', left, right, sampleRate: RATE, modelBase: MODEL_BASE, preferGpu: true, analyze: true, sensitivity: DEFAULT_SENSITIVITY },
       [left.buffer, right.buffer],
     );
   } catch (e: any) {
@@ -138,6 +139,7 @@ worker.onmessage = async (e) => {
       hop: m.melody.hop,
       pitch: m.melody.pitch,
       notes: m.melody.notes,
+      analysis: { version: ANALYSIS_VERSION, sensitivity: DEFAULT_SENSITIVITY },
     };
     try {
       setAdd('Saving…');
@@ -280,13 +282,53 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   if (!v || !i) { alert('This song’s audio is missing. Delete it and add it again.'); return; }
   buffers = { vocals: toBuffer(v), instrumental: toBuffer(i) };
   peaks = computePeaks(v[0], v[1]);
-  cleanPitch(meta.pitch); // songs added before these passes existed
-  meta.notes = addGlides(includeScoops(meta.notes, meta.pitch, meta.hop), meta.pitch, meta.hop);
+  $<HTMLSelectElement>('sensitivity').value = meta.analysis?.sensitivity ?? DEFAULT_SENSITIVITY;
   view = fitView(rollStart(0), true) ?? view;
   $<HTMLButtonElement>('play').disabled = false;
   applyMode();
   draw();
+  if ((meta.analysis?.version ?? 1) < ANALYSIS_VERSION) reanalyse(meta, meta.analysis?.sensitivity ?? DEFAULT_SENSITIVITY, v);
 }
+
+// ---------------------------------------------------------------- re-analysing the melody
+
+// A second worker, so re-analysing never waits on (or interrupts) a split.
+const analyser = new Worker('split-worker.js', { type: 'module' });
+const analysing = new Map<string, Sensitivity>();
+
+async function reanalyse(meta: SongMeta, sensitivity: Sensitivity, vocals?: Int16Array[]) {
+  const v = vocals ?? (await loadStem(meta.id, 'vocals'));
+  if (!v) return;
+  analysing.set(meta.id, sensitivity);
+  showAnalysing();
+  // Copies, so the stems used for playback stay put.
+  const copy = v.map((c) => c.slice());
+  analyser.postMessage({ type: 'analyze', id: meta.id, vocals: copy, sampleRate: meta.sampleRate, sensitivity }, copy.map((c) => c.buffer));
+}
+
+analyser.onmessage = async (e) => {
+  const { id, melody, error } = e.data;
+  const sensitivity = analysing.get(id);
+  analysing.delete(id);
+  showAnalysing();
+  if (error || !sensitivity) { if (error) alert(`Could not analyse the melody: ${error}`); return; }
+  const update = { hop: melody.hop, pitch: melody.pitch, notes: melody.notes, analysis: { version: ANALYSIS_VERSION, sensitivity } };
+  const open = current && current.id === id ? current : null;
+  const meta = open ?? songs.find((s) => s.id === id);
+  if (!meta) return;
+  Object.assign(meta, update);
+  await updateSong(meta);
+  refreshLibrary();
+  if (current?.id === id) draw();
+};
+
+function showAnalysing() {
+  $('analysing').hidden = !(current && analysing.has(current.id));
+}
+
+$<HTMLSelectElement>('sensitivity').onchange = (e) => {
+  if (current) reanalyse(current, (e.target as HTMLSelectElement).value as Sensitivity);
+};
 
 function closeSong() {
   pause();

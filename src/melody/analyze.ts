@@ -14,6 +14,20 @@ export type Melody = {
 };
 
 export const HOP = 0.01;
+/** Bump when analysis changes enough that stored songs should be re-analysed. */
+export const ANALYSIS_VERSION = 2;
+
+export type Sensitivity = 'standard' | 'sensitive' | 'very';
+export const SENSITIVITY: Record<Sensitivity, { label: string; clarity: number; gate: number; edgeClarity: number; edgeGate: number }> = {
+  // clarity: YIN periodicity (0–1). gate: loudness relative to the song's
+  // singing (95th percentile). Frames passing clarity+gate are singing for
+  // sure; frames passing only the looser edge values count when they join on
+  // to singing, so quiet, breathy onsets and tails come through without
+  // letting stray noise in.
+  standard: { label: 'Standard', clarity: 0.75, gate: 0.06, edgeClarity: 0.75, edgeGate: 0.06 },
+  sensitive: { label: 'Sensitive', clarity: 0.7, gate: 0.04, edgeClarity: 0.45, edgeGate: 0.012 },
+  very: { label: 'Very sensitive', clarity: 0.6, gate: 0.025, edgeClarity: 0.3, edgeGate: 0.006 },
+};
 const FACTOR = 3; // 44.1 kHz → 14.7 kHz: plenty for a voice, ~9× less work for YIN
 const WINDOW = 768; // ~52 ms at 14.7 kHz, enough for a 65 Hz fundamental
 
@@ -54,7 +68,9 @@ export function analyzeVocal(
   channels: Float32Array[],
   sampleRate: number,
   onProgress?: (done: number) => void,
+  sensitivity: Sensitivity = 'sensitive',
 ): Melody {
+  const sens = SENSITIVITY[sensitivity];
   const n = channels[0].length;
   const mono = new Float32Array(n);
   for (const ch of channels) for (let i = 0; i < n; i++) mono[i] += ch[i] / channels.length;
@@ -85,10 +101,16 @@ export function analyzeVocal(
 
   // The stem is near-silent between lines, so gate relative to how loud the singing is.
   const loud = percentile(rms.filter((v) => v > 1e-4), 0.95);
-  const gate = Math.max(0.002, loud * 0.06);
+  const strong = (i: number) => freq[i] > 0 && clarity[i] >= sens.clarity && rms[i] >= Math.max(0.002, loud * sens.gate);
+  const edge = (i: number) => freq[i] > 0 && clarity[i] >= sens.edgeClarity && rms[i] >= Math.max(0.0008, loud * sens.edgeGate);
+  // Hysteresis: a run of edge frames is singing if it holds at least one strong frame.
   const pitch = new Float32Array(count).fill(NaN);
-  for (let i = 0; i < count; i++) {
-    if (freq[i] > 0 && clarity[i] >= 0.75 && rms[i] >= gate) pitch[i] = 69 + 12 * Math.log2(freq[i] / 440);
+  for (let i = 0; i < count; ) {
+    if (!edge(i)) { i++; continue; }
+    const a = i;
+    let anyStrong = false;
+    while (i < count && edge(i)) { if (strong(i)) anyStrong = true; i++; }
+    if (anyStrong) for (let k = a; k < i; k++) pitch[k] = 69 + 12 * Math.log2(freq[k] / 440);
   }
   cleanPitch(pitch);
   const frames: { t: number; freq: number }[] = [];
@@ -97,7 +119,9 @@ export function analyzeVocal(
   }
   onProgress?.(1);
   const notes: Note[] = segmentNotes(frames, { gap: 0.08 });
-  return { hop: HOP, pitch, notes: addGlides(includeScoops(refineBoundaries(notes, pitch), pitch), pitch) };
+  const db = Float32Array.from(rms, (r) => 20 * Math.log10(r + 1e-9));
+  const shaped = addGlides(includeScoops(refineBoundaries(notes, pitch), pitch), pitch);
+  return { hop: HOP, pitch, notes: splitSyllables(shaped, pitch, db) };
 }
 
 /**
@@ -224,4 +248,50 @@ export function addGlides(notes: Note[], pitch: Float32Array, hop = HOP): Note[]
     else out.push({ t0: a * hop, t1: (b - 1) * hop, midi, glide: true });
   }
   return out.sort((p, q) => p.t0 - q.t0);
+}
+
+/**
+ * Repeated notes on one pitch are told apart by the dip in loudness between
+ * syllables (the consonant), not by the pitch. Split a note where its
+ * loudness falls 9 dB+ below the peaks on both sides, when each part would
+ * still be at least 80 ms long.
+ */
+export function splitSyllables(notes: Note[], pitch: Float32Array, db: Float32Array, hop = HOP): Note[] {
+  const minPart = Math.round(0.08 / hop);
+  const out: Note[] = [];
+  const split = (n: Note) => {
+    const a = Math.round(n.t0 / hop);
+    const b = Math.min(db.length - 1, Math.round(n.t1 / hop));
+    // A short part whose pitch slides (≥ 1.5 semitones, middle 80%) is a
+    // scoop or fall-off of the other part, not a syllable of its own.
+    const slides = (from: number, to: number) => {
+      if ((to - from) * hop >= 0.2) return false;
+      const xs: number[] = [];
+      for (let k = from; k <= to; k++) if (!Number.isNaN(pitch[k])) xs.push(pitch[k]);
+      if (xs.length < 3) return true;
+      xs.sort((p, q) => p - q);
+      return xs[Math.floor(xs.length * 0.9)] - xs[Math.floor(xs.length * 0.1)] >= 1.5;
+    };
+    let best = -1;
+    let depth = 9;
+    for (let m = a + minPart; m <= b - minPart; m++) {
+      const v = (db[m - 1] + db[m] + db[m + 1]) / 3;
+      let left = -Infinity, right = -Infinity;
+      for (let k = a; k < m; k++) left = Math.max(left, db[k]);
+      for (let k = m + 1; k <= b; k++) right = Math.max(right, db[k]);
+      const d = Math.min(left, right) - v;
+      if (d >= depth && !slides(a, m - 1) && !slides(m, b)) { depth = d; best = m; }
+    }
+    if (best < 0) { out.push(n); return; }
+    const level = (from: number, to: number) => {
+      const xs: number[] = [];
+      for (let k = from; k <= to; k++) if (!Number.isNaN(pitch[k])) xs.push(pitch[k]);
+      xs.sort((p, q) => p - q);
+      return xs.length ? xs[xs.length >> 1] : n.midi;
+    };
+    split({ ...n, t1: (best - 1) * hop, midi: n.glide ? n.midi : level(a, best - 1) });
+    split({ ...n, t0: best * hop, midi: n.glide ? n.midi : level(best, b) });
+  };
+  notes.forEach(split);
+  return out;
 }

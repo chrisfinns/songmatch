@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 // Runs the vocal/instrumental split off the main thread, then (optionally)
 // finds the melody in the vocal.
-// Messages in:  { type: 'split', left, right, sampleRate, modelBase, preferGpu, analyze }
+// Messages in:  { type: 'split', left, right, sampleRate, modelBase, preferGpu, analyze, sensitivity }
+//               { type: 'analyze', id, vocals: Int16Array[], sampleRate, sensitivity } → { type: 'analyzed', id, melody }
 // Messages out: { type: 'status' | 'progress' | 'done' | 'error', ... }
 //   done: { vocals: Int16Array[2], instrumental: Int16Array[2], melody?, timings, backend }
 
@@ -52,8 +53,18 @@ async function fetchModel(base: string): Promise<{ weights: ArrayBuffer; cached:
 }
 
 self.addEventListener('message', async (e: MessageEvent) => {
+  if (e.data.type === 'analyze') {
+    const { id, vocals, sampleRate, sensitivity } = e.data;
+    try {
+      const chs = (vocals as Int16Array[]).map((c) => Float32Array.from(c, (v) => v / 0x8000));
+      post({ type: 'analyzed', id, melody: analyzeVocal(chs, sampleRate, undefined, sensitivity) });
+    } catch (err: any) {
+      post({ type: 'analyzed', id, error: String(err?.message || err) });
+    }
+    return;
+  }
   if (e.data.type !== 'split') return;
-  const { left, right, sampleRate, modelBase, preferGpu, analyze } = e.data;
+  const { left, right, sampleRate, modelBase, preferGpu, analyze, sensitivity } = e.data;
   try {
     const timings: Record<string, number> = {};
     if (!model) {
@@ -97,8 +108,11 @@ self.addEventListener('message', async (e: MessageEvent) => {
     if (analyze) {
       const t = performance.now();
       post({ type: 'status', text: 'Finding the melody…' });
-      melody = analyzeVocal(tracks.vocals.channelData, sampleRate, (p) =>
-        post({ type: 'progress', phase: 'melody', step: p, total: 1 }),
+      melody = analyzeVocal(
+        tracks.vocals.channelData,
+        sampleRate,
+        (p) => post({ type: 'progress', phase: 'melody', step: p, total: 1 }),
+        sensitivity,
       );
       timings.melody = performance.now() - t;
     }

@@ -120,3 +120,22 @@ test('a fall-off after a note belongs to that note', () => {
   assert.equal(Math.round(notes[0].midi), 60);
   assert.ok(notes[0].t0 < 0.56 && notes[0].t1 > 0.9, JSON.stringify(notes[0]));
 });
+
+test('repeated notes on one pitch are split at the syllable dip', () => {
+  // C4 sung twice with a quick, quiet consonant between (loudness dips ~15 dB, pitch never stops).
+  const n = Math.round(2 * SR);
+  const x = new Float32Array(n);
+  let phase = 0;
+  for (let i = Math.round(0.5 * SR); i < Math.round(1.5 * SR); i++) {
+    const t = i / SR;
+    phase += (2 * Math.PI * midiToFreq(60 + 0.2 * Math.sin(2 * Math.PI * 5.5 * t))) / SR;
+    const dip = Math.abs(t - 1.0) < 0.03 ? 0.18 : 1;
+    let s = 0;
+    for (let h = 1; h <= 10; h++) s += Math.sin(h * phase) / h;
+    x[i] = 0.15 * dip * Math.min(1, (i - 0.5 * SR) / 300, (1.5 * SR - i) / 300) * s;
+  }
+  const { notes } = analyzeVocal([x, x], SR);
+  assert.equal(notes.length, 2, JSON.stringify(notes));
+  assert.ok(notes.every((q) => Math.round(q.midi) === 60));
+  assert.ok(Math.abs(notes[1].t0 - 1.0) < 0.04, `second starts at ${notes[1].t0}`);
+});

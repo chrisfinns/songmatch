@@ -54,6 +54,9 @@
   #roll { height:clamp(320px, 58vh, 620px); cursor:pointer; }
   .rollbar { display:flex; align-items:center; gap:8px; margin:0 0 8px; color:var(--dim); font-size:13px; }
   .rollbar button { padding:3px 11px; font-size:15px; line-height:1.2; }
+  .rollbar .sep { width:14px; }
+  .rollbar select { font:inherit; background:#252a31; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:3px 6px; margin-left:6px; }
+  #analysing { color:var(--accent); }
   #zoomLabel { min-width:34px; text-align:center; font-variant-numeric:tabular-nums; }
   .hint { color:var(--dim); font-size:12px; margin-top:8px; }
   .mixer { display:flex; flex-wrap:wrap; gap:8px 22px; margin:0 0 12px; color:var(--dim); font-size:13px; }
@@ -114,7 +117,15 @@
         <label>Master <input type="range" id="lvl-master" min="0" max="150" step="1"><output id="lvl-master-out"></output></label>
       </div>
       <canvas id="overview"></canvas>
-      <div class="rollbar">Zoom <button id="zoomIn" title="Zoom in (+)">+</button><span id="zoomLabel">6 s</span><button id="zoomOut" title="Zoom out (−)">−</button></div>
+      <div class="rollbar">Zoom <button id="zoomIn" title="Zoom in (+)">+</button><span id="zoomLabel">6 s</span><button id="zoomOut" title="Zoom out (−)">−</button>
+        <span class="sep"></span>
+        <label>Pitch detection <select id="sensitivity">
+          <option value="standard">Standard</option>
+          <option value="sensitive">Sensitive</option>
+          <option value="very">Very sensitive</option>
+        </select></label>
+        <span id="analysing" hidden>Analysing…</span>
+      </div>
       <canvas id="roll"></canvas>
       <div class="hint">Click either view to jump there. Space plays and pauses, ← → skip 5 s, + / − or pinch to zoom. Double-click a fader to reset it.</div>
     </section>

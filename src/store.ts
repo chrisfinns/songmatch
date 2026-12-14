@@ -4,7 +4,7 @@
 //   songs:  SongMeta, keyed by id
 //   audio:  { channels: Int16Array[] }, keyed by `${id}:vocals` / `${id}:instrumental`
 
-import type { Note } from './melody/analyze.ts';
+import type { Note, Sensitivity } from './melody/analyze.ts';
 
 export type SongMeta = {
   id: string;
@@ -16,6 +16,8 @@ export type SongMeta = {
   hop: number;
   pitch: Float32Array;
   notes: Note[];
+  /** How the melody was found; songs from before this field are re-analysed. */
+  analysis?: { version: number; sensitivity: Sensitivity };
 };
 export type Stem = 'vocals' | 'instrumental';
 export const STEMS: Stem[] = ['vocals', 'instrumental'];
@@ -72,6 +74,14 @@ export async function saveSong(meta: SongMeta, stems: Record<Stem, Int16Array[]>
   const tx = d.transaction(['songs', 'audio'], 'readwrite');
   tx.objectStore('songs').put(meta);
   for (const s of STEMS) tx.objectStore('audio').put({ channels: stems[s] }, `${meta.id}:${s}`);
+  await done(tx);
+}
+
+/** Rewrite a song's details (e.g. after re-analysing its melody); audio untouched. */
+export async function updateSong(meta: SongMeta) {
+  const d = await db();
+  const tx = d.transaction('songs', 'readwrite');
+  tx.objectStore('songs').put(meta);
   await done(tx);
 }
 
