@@ -69,3 +69,22 @@ test('cleanPitch drops short octave slips but keeps real leaps', async () => {
   assert.equal(p[39], 60);
   for (let i = 70; i < 100; i++) assert.equal(p[i], 67);
 });
+
+test('a note starts where the voice starts, scoop included', () => {
+  // Silence, then a 150 ms scoop from G3 up to C4, then C4 held.
+  const n = Math.round(1.5 * SR);
+  const x = new Float32Array(n);
+  let phase = 0;
+  for (let i = Math.round(0.5 * SR); i < n; i++) {
+    const t = i / SR - 0.5;
+    const midi = t < 0.15 ? 55 + (5 * t) / 0.15 : 60 + 0.2 * Math.sin(2 * Math.PI * 5.5 * t);
+    phase += (2 * Math.PI * midiToFreq(midi)) / SR;
+    let s = 0;
+    for (let h = 1; h <= 10; h++) s += Math.sin(h * phase) / h;
+    x[i] = 0.15 * Math.min(1, (i - 0.5 * SR) / 300) * s;
+  }
+  const { notes } = analyzeVocal([x, x], SR);
+  assert.equal(notes.length, 1, JSON.stringify(notes));
+  assert.equal(Math.round(notes[0].midi), 60);
+  assert.ok(Math.abs(notes[0].t0 - 0.5) < 0.03, `starts at ${notes[0].t0}`);
+});

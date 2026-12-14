@@ -96,7 +96,7 @@ export function analyzeVocal(
   }
   onProgress?.(1);
   const notes: Note[] = segmentNotes(frames, { gap: 0.08 });
-  return { hop: HOP, pitch, notes: refineBoundaries(notes, pitch) };
+  return { hop: HOP, pitch, notes: includeScoops(refineBoundaries(notes, pitch), pitch) };
 }
 
 /**
@@ -154,5 +154,25 @@ function refineBoundaries(notes: Note[], pitch: Float32Array): Note[] {
       }
     }
   }
+  return out;
+}
+
+/**
+ * A sung note usually starts with a scoop or slide into the pitch, which
+ * segmentNotes drops as a glide, so the block would start where the pitch
+ * settles: after the voice is already heard. Give the voiced frames just
+ * before a note (up to 0.4 s, not belonging to the previous note) to that
+ * note, so it starts when the voice does. Its pitch stays the settled one.
+ * Safe to run again on notes it already extended.
+ */
+export function includeScoops(notes: Note[], pitch: Float32Array, hop = HOP): Note[] {
+  const out = notes.map((n) => ({ ...n }));
+  out.forEach((n, i) => {
+    const floor = i ? Math.round(out[i - 1].t1 / hop) : -1;
+    const limit = Math.round(n.t0 / hop) - Math.round(0.4 / hop);
+    let f = Math.round(n.t0 / hop);
+    while (f - 1 > floor && f - 1 >= limit && f - 1 >= 0 && !Number.isNaN(pitch[f - 1])) f--;
+    n.t0 = f * hop;
+  });
   return out;
 }

@@ -1,7 +1,7 @@
 // SongMatch app shell: library, adding songs (split + melody), playback, and
 // the waveform / piano-roll views.
 
-import { cleanPitch, type Note } from './melody/analyze.ts';
+import { cleanPitch, includeScoops, type Note } from './melody/analyze.ts';
 import {
   clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, usage,
   type SongMeta, type Stem,
@@ -178,7 +178,11 @@ function toBuffer(chs: Int16Array[]): AudioBuffer {
   return b;
 }
 
-const now = () => (playing ? Math.min(offset + actx.currentTime - startedAt, current?.duration ?? 0) : offset);
+// What you hear lags what the AudioContext is rendering by the output latency
+// (a few ms on built-in speakers, 150 ms+ over Bluetooth), so draw that far back.
+const heardDelay = () => (actx.outputLatency || 0) + (actx.baseLatency || 0);
+const now = () =>
+  playing ? Math.max(offset, Math.min(offset + actx.currentTime - startedAt - heardDelay(), current?.duration ?? 0)) : offset;
 
 function applyMode() {
   gains.vocals.gain.value = mode === 'instrumental' ? 0 : 1;
@@ -258,7 +262,8 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   if (!v || !i) { alert('This song’s audio is missing. Delete it and add it again.'); return; }
   buffers = { vocals: toBuffer(v), instrumental: toBuffer(i) };
   peaks = computePeaks(v[0], v[1]);
-  cleanPitch(meta.pitch); // songs added before the cleaner existed
+  cleanPitch(meta.pitch); // songs added before these passes existed
+  meta.notes = includeScoops(meta.notes, meta.pitch, meta.hop);
   view = fitView(rollStart(0), true) ?? view;
   $<HTMLButtonElement>('play').disabled = false;
   applyMode();
