@@ -86,16 +86,35 @@ export function analyzeVocal(
   const loud = percentile(rms.filter((v) => v > 1e-4), 0.95);
   const gate = Math.max(0.002, loud * 0.06);
   const pitch = new Float32Array(count).fill(NaN);
+  for (let i = 0; i < count; i++) {
+    if (freq[i] > 0 && clarity[i] >= 0.75 && rms[i] >= gate) pitch[i] = 69 + 12 * Math.log2(freq[i] / 440);
+  }
+  cleanPitch(pitch);
   const frames: { t: number; freq: number }[] = [];
   for (let i = 0; i < count; i++) {
-    if (freq[i] > 0 && clarity[i] >= 0.75 && rms[i] >= gate) {
-      pitch[i] = 69 + 12 * Math.log2(freq[i] / 440);
-      frames.push({ t: i * HOP, freq: freq[i] });
-    }
+    if (!Number.isNaN(pitch[i])) frames.push({ t: i * HOP, freq: 440 * Math.pow(2, (pitch[i] - 69) / 12) });
   }
   onProgress?.(1);
   const notes: Note[] = segmentNotes(frames, { gap: 0.08 });
   return { hop: HOP, pitch, notes: refineBoundaries(notes, pitch) };
+}
+
+/**
+ * Drop octave slips and other glitches: frames more than 4 semitones away from
+ * the median of the voiced frames around them (±80 ms). In place; returns it.
+ */
+export function cleanPitch(pitch: Float32Array): Float32Array {
+  const src = pitch.slice();
+  const near: number[] = [];
+  for (let i = 0; i < src.length; i++) {
+    if (Number.isNaN(src[i])) continue;
+    near.length = 0;
+    for (let k = Math.max(0, i - 8); k <= Math.min(src.length - 1, i + 8); k++) if (!Number.isNaN(src[k])) near.push(src[k]);
+    if (near.length < 5) continue;
+    near.sort((a, b) => a - b);
+    if (Math.abs(src[i] - near[near.length >> 1]) > 4) pitch[i] = NaN;
+  }
+  return pitch;
 }
 
 /**

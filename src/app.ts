@@ -1,7 +1,7 @@
 // SongMatch app shell: library, adding songs (split + melody), playback, and
 // the waveform / piano-roll views.
 
-import type { Note } from './melody/analyze.ts';
+import { cleanPitch, type Note } from './melody/analyze.ts';
 import {
   clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, usage,
   type SongMeta, type Stem,
@@ -240,7 +240,7 @@ document.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------- opening a song
 
 let peaks: Float32Array = new Float32Array(0); // max |vocal| per 10 ms
-let range = { lo: 48, hi: 72 };
+let view = { lo: 55, hi: 67 }; // pitch rows shown (fractional while easing)
 
 async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   pause();
@@ -258,7 +258,8 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   if (!v || !i) { alert('This song’s audio is missing. Delete it and add it again.'); return; }
   buffers = { vocals: toBuffer(v), instrumental: toBuffer(i) };
   peaks = computePeaks(v[0], v[1]);
-  range = pitchRange(meta.notes);
+  cleanPitch(meta.pitch); // songs added before the cleaner existed
+  view = fitView(rollStart(0), true) ?? view;
   $<HTMLButtonElement>('play').disabled = false;
   applyMode();
   draw();
@@ -286,20 +287,31 @@ function computePeaks(l: Int16Array, r: Int16Array) {
   return out;
 }
 
-function pitchRange(notes: Note[]) {
-  if (!notes.length) return { lo: 48, hi: 72 };
-  const ms = notes.map((n) => n.midi).sort((a, b) => a - b);
-  const lo = Math.floor(ms[Math.floor(ms.length * 0.02)]) - 2;
-  const hi = Math.ceil(ms[Math.floor(ms.length * 0.98)]) + 2;
-  return hi - lo < 14 ? { lo: Math.floor((lo + hi) / 2) - 7, hi: Math.floor((lo + hi) / 2) + 7 } : { lo, hi };
+/** Pitch rows that fit the notes in the visible window, at least an octave tall. */
+function fitView(t0: number, snap = false) {
+  const notes = current!.notes.filter((n: Note) => n.t1 >= t0 && n.t0 <= t0 + windowSec);
+  if (!notes.length) return null;
+  let lo = Math.min(...notes.map((n) => Math.round(n.midi))) - 2;
+  let hi = Math.max(...notes.map((n) => Math.round(n.midi))) + 2;
+  if (hi - lo < MIN_SPAN) {
+    const mid = (lo + hi) / 2;
+    lo = Math.round(mid - MIN_SPAN / 2);
+    hi = lo + MIN_SPAN;
+  }
+  if (snap) return { lo, hi };
+  // Ease toward the target so the roll doesn't jump while playing.
+  const k = playing ? 0.12 : 1;
+  return { lo: view.lo + (lo - view.lo) * k, hi: view.hi + (hi - view.hi) * k };
 }
 
 // ---------------------------------------------------------------- drawing
 
 const overview = $<HTMLCanvasElement>('overview');
 const roll = $<HTMLCanvasElement>('roll');
-const WINDOW = 10; // seconds shown in the roll
-const LEAD = 0.25; // playhead position in the roll, as a fraction of its width
+const ZOOMS = [2, 3, 4, 6, 8, 12, 16, 24]; // seconds shown in the roll
+let windowSec = 6;
+const MIN_SPAN = 12; // semitones
+const LEAD = 0.3; // playhead position in the roll, as a fraction of its width
 const GUTTER = 44;
 
 function fit(c: HTMLCanvasElement) {
@@ -314,7 +326,7 @@ function fit(c: HTMLCanvasElement) {
   return { g, w, h };
 }
 
-const rollStart = (t: number) => Math.max(0, t - WINDOW * LEAD);
+const rollStart = (t: number) => Math.max(0, t - windowSec * LEAD);
 
 function draw() {
   if (!current) return;
@@ -331,7 +343,7 @@ function drawOverview(t: number) {
   // Roll window.
   const x0 = (rollStart(t) / dur) * w;
   g.fillStyle = 'rgba(255,255,255,0.05)';
-  g.fillRect(x0, 0, (WINDOW / dur) * w, h);
+  g.fillRect(x0, 0, (windowSec / dur) * w, h);
   // Vocal waveform.
   g.fillStyle = '#7cb7ff';
   const per = peaks.length / w;
@@ -348,42 +360,43 @@ function drawOverview(t: number) {
 
 function drawRoll(t: number) {
   const { g, w, h } = fit(roll);
-  const { lo, hi } = range;
-  const rows = hi - lo + 1;
-  const rowH = h / rows;
   const t0 = rollStart(t);
-  const pxs = (w - GUTTER) / WINDOW;
+  view = fitView(t0) ?? view;
+  const { lo, hi } = view;
+  const rowH = h / (hi - lo + 1);
+  const pxs = (w - GUTTER) / windowSec;
   const X = (s: number) => GUTTER + (s - t0) * pxs;
   const Y = (m: number) => h - (m - lo + 0.5) * rowH; // centre of the row for MIDI m
   g.clearRect(0, 0, w, h);
 
   // Rows: black keys darker, C rows labelled.
-  for (let m = lo; m <= hi; m++) {
+  for (let m = Math.floor(lo); m <= Math.ceil(hi); m++) {
     const black = [1, 3, 6, 8, 10].includes(((m % 12) + 12) % 12);
     g.fillStyle = black ? '#121418' : '#181b20';
     g.fillRect(GUTTER, Y(m) - rowH / 2, w - GUTTER, rowH);
     if (m % 12 === 0 || rowH >= 14) {
       g.fillStyle = m % 12 === 0 ? '#c9ced6' : '#69717c';
-      g.font = `${Math.min(11, rowH * 0.8)}px system-ui`;
+      g.font = `${Math.min(12, rowH * 0.7)}px system-ui`;
       g.textBaseline = 'middle';
       g.fillText(noteName(m), 6, Y(m));
     }
   }
   // Second lines.
   g.fillStyle = 'rgba(255,255,255,0.06)';
-  for (let s = Math.ceil(t0); s < t0 + WINDOW; s++) g.fillRect(X(s), 0, 1, h);
+  for (let s = Math.ceil(t0); s < t0 + windowSec; s++) g.fillRect(X(s), 0, 1, h);
 
   // Vocal loudness, faint, along the bottom.
   g.fillStyle = 'rgba(124,183,255,0.12)';
   const f0 = Math.floor(t0 / 0.01);
-  for (let k = f0; k < Math.min(peaks.length, f0 + WINDOW * 100); k++) {
+  for (let k = f0; k < Math.min(peaks.length, f0 + windowSec * 100); k++) {
     const bh = peaks[k] * h * 0.5;
     g.fillRect(X(k * 0.01), h - bh, Math.max(1, pxs * 0.01), bh);
   }
 
-  // Notes.
+  // Notes (names drawn last, over the pitch line).
+  const labels: [string, number, number][] = [];
   for (const n of current!.notes) {
-    if (n.t1 < t0 || n.t0 > t0 + WINDOW) continue;
+    if (n.t1 < t0 || n.t0 > t0 + windowSec) continue;
     const m = Math.round(n.midi);
     const x = X(n.t0), wd = Math.max(2, (n.t1 - n.t0) * pxs);
     const active = t >= n.t0 && t <= n.t1;
@@ -391,12 +404,7 @@ function drawRoll(t: number) {
     g.beginPath();
     g.roundRect(x, Y(m) - rowH * 0.42, wd, rowH * 0.84, 3);
     g.fill();
-    if (wd > 26 && rowH >= 10) {
-      g.fillStyle = '#0b1a10';
-      g.font = `600 ${Math.min(11, rowH * 0.7)}px system-ui`;
-      g.textBaseline = 'middle';
-      g.fillText(noteName(m), x + 4, Y(m));
-    }
+    if (wd > 26 && rowH >= 10) labels.push([noteName(m), x + 4, Y(m)]);
   }
 
   // Pitch track.
@@ -405,7 +413,7 @@ function drawRoll(t: number) {
   g.lineWidth = 1.5;
   g.beginPath();
   let pen = false;
-  for (let k = Math.floor(t0 / hop); k < Math.min(pitch.length, (t0 + WINDOW) / hop); k++) {
+  for (let k = Math.floor(t0 / hop); k < Math.min(pitch.length, (t0 + windowSec) / hop); k++) {
     const p = pitch[k];
     if (Number.isNaN(p) || p < lo - 1 || p > hi + 1) { pen = false; continue; }
     const x = X(k * hop), y = h - (p - lo + 0.5) * rowH;
@@ -413,6 +421,16 @@ function drawRoll(t: number) {
     pen = true;
   }
   g.stroke();
+
+  g.font = `600 ${Math.min(13, rowH * 0.6)}px system-ui`;
+  g.textBaseline = 'middle';
+  for (const [text, x, y] of labels) {
+    g.lineWidth = 3;
+    g.strokeStyle = 'rgba(95,211,141,0.9)';
+    g.strokeText(text, x, y);
+    g.fillStyle = '#0b1a10';
+    g.fillText(text, x, y);
+  }
 
   // Gutter edge and playhead.
   g.fillStyle = '#2a2f37';
@@ -436,8 +454,29 @@ roll.onclick = (e) => {
   const r = roll.getBoundingClientRect();
   const x = e.clientX - r.left;
   if (x < GUTTER) return;
-  seek(rollStart(now()) + (x - GUTTER) / ((r.width - GUTTER) / WINDOW));
+  seek(rollStart(now()) + (x - GUTTER) / ((r.width - GUTTER) / windowSec));
 };
+function zoom(dir: number) {
+  const i = ZOOMS.indexOf(windowSec);
+  windowSec = ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, i + dir))];
+  $('zoomLabel').textContent = `${windowSec} s`;
+  draw();
+}
+$('zoomIn').onclick = () => zoom(-1);
+$('zoomOut').onclick = () => zoom(1);
+// Trackpad pinch arrives as ctrl+wheel; ⌘/ctrl+scroll works with a mouse.
+let wheelAcc = 0;
+roll.addEventListener('wheel', (e) => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  e.preventDefault();
+  wheelAcc += e.deltaY;
+  if (Math.abs(wheelAcc) > 40) { zoom(Math.sign(wheelAcc)); wheelAcc = 0; }
+}, { passive: false });
+document.addEventListener('keydown', (e) => {
+  if (!current || (e.target as HTMLElement).tagName === 'INPUT') return;
+  if (e.key === '=' || e.key === '+') zoom(-1);
+  if (e.key === '-') zoom(1);
+});
 addEventListener('resize', () => draw());
 
 refreshLibrary();

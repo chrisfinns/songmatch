@@ -51,7 +51,10 @@
   .seg button.on { background:#2b313a; color:var(--text); }
   canvas { display:block; width:100%; border-radius:8px; background:#15181c; border:1px solid var(--line); }
   #overview { height:64px; cursor:pointer; margin-bottom:10px; }
-  #roll { height:360px; cursor:pointer; }
+  #roll { height:clamp(320px, 58vh, 620px); cursor:pointer; }
+  .rollbar { display:flex; align-items:center; gap:8px; margin:0 0 8px; color:var(--dim); font-size:13px; }
+  .rollbar button { padding:3px 11px; font-size:15px; line-height:1.2; }
+  #zoomLabel { min-width:34px; text-align:center; font-variant-numeric:tabular-nums; }
   .hint { color:var(--dim); font-size:12px; margin-top:8px; }
   @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } aside { border-right:none; border-bottom:1px solid var(--line); } }
 </style>
@@ -100,8 +103,9 @@
         </div>
       </div>
       <canvas id="overview"></canvas>
+      <div class="rollbar">Zoom <button id="zoomIn" title="Zoom in (+)">+</button><span id="zoomLabel">6 s</span><button id="zoomOut" title="Zoom out (−)">−</button></div>
       <canvas id="roll"></canvas>
-      <div class="hint">Click either view to jump there. Space plays and pauses, ← → skip 5 s.</div>
+      <div class="hint">Click either view to jump there. Space plays and pauses, ← → skip 5 s, + / − or pinch to zoom.</div>
     </section>
   </main>
 </div>

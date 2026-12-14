@@ -58,3 +58,14 @@ test('a 3-minute song analyses in reasonable time', () => {
   console.log(`3 min of vocal analysed in ${(ms / 1000).toFixed(1)} s`);
   assert.ok(ms < 20000);
 });
+
+test('cleanPitch drops short octave slips but keeps real leaps', async () => {
+  const { cleanPitch } = await import('../src/melody/analyze.ts');
+  const p = new Float32Array(100).fill(60);
+  for (let i = 40; i < 44; i++) p[i] = 72; // 40 ms octave slip
+  for (let i = 70; i < 100; i++) p[i] = 67; // a real leap that holds
+  cleanPitch(p);
+  for (let i = 40; i < 44; i++) assert.ok(Number.isNaN(p[i]));
+  assert.equal(p[39], 60);
+  for (let i = 70; i < 100; i++) assert.equal(p[i], 67);
+});
