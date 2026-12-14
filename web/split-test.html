@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SongMatch · split test</title>
+<style>
+  :root { color-scheme: dark; --bg:#111316; --card:#1a1d22; --line:#2a2f37; --text:#e8eaed; --dim:#9aa3ad; --accent:#5fd38d; --bad:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.lead { color: var(--dim); margin: 0 0 24px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  label { color: var(--dim); }
+  button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: #252a31; color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); color: #0b1a10; border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  #status { min-height: 1.5em; margin-top: 12px; }
+  #status.error { color: var(--bad); }
+  progress { width: 100%; height: 10px; margin-top: 10px; accent-color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td { padding: 5px 0; border-bottom: 1px solid var(--line); }
+  td:first-child { color: var(--dim); width: 45%; }
+  .big { font-size: 20px; font-weight: 600; color: var(--accent); }
+  .stem { margin-top: 12px; }
+  .stem h3 { font-size: 14px; margin: 0 0 6px; color: var(--dim); font-weight: 500; }
+  audio { width: 100%; }
+  .stem a { color: var(--accent); font-size: 13px; }
+  .warn { color: #f3c969; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Split test</h1>
+  <p class="lead">Separates the vocal from the instrumental right here in your browser. No upload, no server. The first run downloads the ~175 MB model; after that it's cached.</p>
+
+  <div class="card">
+    <div class="row">
+      <input type="file" id="file" accept="audio/*,.mp3,.wav,.m4a,.flac">
+      <button class="primary" id="go" disabled>Split</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <label><input type="checkbox" id="short" checked> First 30 s only (quick timing)</label>
+      <label><input type="checkbox" id="gpu" checked> Use GPU if available</label>
+    </div>
+    <p class="warn" id="nogpu" hidden>No WebGPU in this browser, so the split runs on the CPU. Expect it to take 1–3× the song&rsquo;s length. Chrome or Safari on a recent Mac should have WebGPU.</p>
+    <div id="status"></div>
+    <progress id="bar" value="0" max="1" hidden></progress>
+  </div>
+
+  <div class="card" id="report" hidden>
+    <table id="stats"></table>
+    <div class="row" style="margin-top:12px"><button id="copy">Copy report</button></div>
+    <div class="stem"><h3>Vocal</h3><audio id="vocals" controls></audio><a id="dlv" download="vocals.wav">Download WAV</a></div>
+    <div class="stem"><h3>Instrumental</h3><audio id="inst" controls></audio><a id="dli" download="instrumental.wav">Download WAV</a></div>
+  </div>
+
+  <p class="lead" style="font-size:13px">Separation model: Hybrid Transformer Demucs (Meta), ONNX port by <a href="https://github.com/bakkot/demucs-js" style="color:inherit">demucs-js</a>. Weights are for personal / research use only.</p>
+</main>
+<script type="module" src="split-test.js"></script>
+</body>
+</html>

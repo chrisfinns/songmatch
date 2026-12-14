@@ -1,0 +1,16 @@
+{
+  "name": "songmatch",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs && node scripts/serve.mjs",
+    "fetch-model": "node scripts/fetch-model.mjs"
+  },
+  "dependencies": {
+    "onnxruntime-web": "1.23.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.10"
+  }
+}
