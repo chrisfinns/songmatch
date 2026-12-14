@@ -4,7 +4,7 @@ import { PitchDetector } from './melody/pitch.js';
 
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
 import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
-import { foldDist, gradeLine, LINE_SLACK, type LineGrade } from './practice/grade.ts';
+import { foldDist, gradeLine, LEVELS, type LineGrade, type Strictness } from './practice/grade.ts';
 import { detectPhrases, MASTERED, notesIn, record, status, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
 import {
@@ -551,8 +551,8 @@ $('redetect').onclick = async () => {
 };
 
 // Practice settings, remembered.
-const SETTINGS = ['preroll', 'countin', 'guide', 'autoNext', 'hearMode', 'hearInst', 'autoHear'] as const;
-const saved = { preroll: '4', countin: '1', guide: '0', autoNext: false, hearMode: 'lr', hearInst: true, autoHear: false,
+const SETTINGS = ['preroll', 'countin', 'guide', 'autoNext', 'hearMode', 'hearInst', 'autoHear', 'strict'] as const;
+const saved = { preroll: '4', countin: '1', guide: '0', autoNext: false, hearMode: 'lr', hearInst: true, autoHear: false, strict: 'normal',
   ...JSON.parse(localStorage.getItem('songmatch-practice') || '{}') };
 for (const k of SETTINGS) {
   const el = $<HTMLInputElement>(k);
@@ -584,9 +584,11 @@ const liveDet = new PitchDetector(actx.sampleRate, LIVE_SIZE, { minFreq: 65, max
 /** Distance in semitones from the melody's pitch line around song time t,
  *  ignoring octave (a low voice singing a high melody still matches); null =
  *  the singer is silent there. ±250 ms of slack, as in grading. */
+const level = () => LEVELS[$<HTMLSelectElement>('strict').value as Strictness] ?? LEVELS.normal;
 function offTarget(t: number, midi: number): number | null {
   if (!current) return null;
   const { pitch, hop } = current;
+  const LINE_SLACK = level().slack;
   let best: number | null = null;
   for (let k = Math.max(0, Math.floor((t - LINE_SLACK) / hop)); k <= Math.min(pitch.length - 1, (t + LINE_SLACK) / hop); k++) {
     if (Number.isNaN(pitch[k])) continue;
@@ -598,7 +600,8 @@ function offTarget(t: number, midi: number): number | null {
 function matchColour(t: number, midi: number) {
   const d = offTarget(t, midi);
   if (d === null) return 'rgba(200,205,215,0.55)';
-  return d <= 0.5 ? '#6dff9e' : d <= 1 ? '#ffd166' : '#ff5c5c';
+  const L = level();
+  return d <= L.full ? '#6dff9e' : d < L.zero ? '#ffd166' : '#ff5c5c';
 }
 
 function liveTick() {
@@ -746,7 +749,7 @@ async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: 
   if (!p) return;
   // Graded on the pitch line, not the note estimates.
   const hop = current.hop;
-  const grade = gradeLine(current.pitch, current.strength, hop, Math.floor(p.t0 / hop), Math.ceil(p.t1 / hop), m.pitch, m.hop, info.start);
+  const grade = gradeLine(current.pitch, current.strength, hop, Math.floor(p.t0 / hop), Math.ceil(p.t1 / hop), m.pitch, m.hop, info.start, $<HTMLSelectElement>('strict').value as Strictness);
   let peak = 0;
   for (const v of info.audio) peak = Math.max(peak, Math.abs(v));
   lastTake = { phraseId: p.id, start: info.start, hop: m.hop, pitch: m.pitch, grade, audio: info.audio, gain: peak > 0 ? Math.min(10, 0.7 / peak) : 1 };

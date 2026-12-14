@@ -171,6 +171,11 @@
           <label>Pre-roll <select id="preroll"><option value="0">None</option><option value="2">2 beats</option><option value="4">1 bar</option><option value="8">2 bars</option></select></label>
           <label>Count-in <select id="countin"><option value="1">1 beat</option><option value="2">2 beats</option><option value="4">4 beats</option></select></label>
           <label>Guide vocal on your turn <select id="guide"><option value="0">Off</option><option value="0.3">Quiet</option><option value="1">Full</option></select></label>
+          <label title="How close in pitch and timing counts as a match">Grading <select id="strict">
+            <option value="easy">Easy (±50¢, ±0.25 s)</option>
+            <option value="normal">Normal (±35¢, ±0.12 s)</option>
+            <option value="strict">Strict (±25¢, ±0.06 s)</option>
+          </select></label>
           <label><input type="checkbox" id="autoNext"> Next phrase once mastered</label>
           <button id="delPhrase" disabled title="Delete this phrase (Delete)">Delete phrase</button>
           <button id="redetect" title="Find the phrases again from the melody">Re-detect phrases</button>

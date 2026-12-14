@@ -88,11 +88,11 @@ export function gradeTake(target: Note[], sung: Note[]): Grade {
 //
 // Graded on the pitch line itself, not on note estimates. Every frame of the
 // melody where the singer is voiced earns credit for the closest pitch you
-// sang near that moment: full within ±50¢, falling to none at 125¢, in any
-// octave. Strong frames count more than weak ones (phrase tails, breaths).
-// Rhythm is lenient: the take may be shifted as a whole by up to ±0.5 s
-// (we find the best shift and tell you), then each moment may be off by up
-// to ±0.25 s more.
+// sang near that moment, in any octave. Strong frames count more than weak
+// ones (phrase tails, breaths). The take may be shifted as a whole (we find
+// the best shift and tell you), then each moment may be off by a little
+// more. How close counts as a match, and how much timing slack there is,
+// depends on the level (LEVELS).
 
 export type LineGrade = {
   score: number; // 0–1, strength-weighted share of the line you matched
@@ -103,15 +103,20 @@ export type LineGrade = {
   sungAny: boolean;
 };
 
-export const LINE_SLACK = 0.25;
-const MAX_SHIFT = 0.5;
+export type Strictness = 'easy' | 'normal' | 'strict';
+/** full: semitones off that still earn full credit; zero: where credit runs
+ *  out; slack: ± seconds per moment; maxShift: ± seconds for the whole take. */
+export const LEVELS: Record<Strictness, { label: string; full: number; zero: number; slack: number; maxShift: number }> = {
+  easy: { label: 'Easy', full: 0.5, zero: 1.25, slack: 0.25, maxShift: 0.5 },
+  normal: { label: 'Normal', full: 0.35, zero: 0.8, slack: 0.12, maxShift: 0.3 },
+  strict: { label: 'Strict', full: 0.25, zero: 0.6, slack: 0.06, maxShift: 0.15 },
+};
 
 /** Semitones between two pitches, ignoring octave (0–6). */
 export function foldDist(a: number, b: number): number {
   const d = (((a - b) % 12) + 12) % 12;
   return Math.min(d, 12 - d);
 }
-const credit = (d: number) => (d <= 0.5 ? 1 : d >= 1.25 ? 0 : 1 - (d - 0.5) / 0.75);
 
 /**
  * target: melody pitch per frame (`hop` s apart, NaN = silent) and its
@@ -120,8 +125,11 @@ const credit = (d: number) => (d <= 0.5 ? 1 : d >= 1.25 ? 0 : 1 - (d - 0.5) / 0.
  */
 export function gradeLine(
   target: Float32Array, strength: Float32Array | undefined, hop: number, i0: number, i1: number,
-  sung: Float32Array, sungHop: number, sungStart: number,
+  sung: Float32Array, sungHop: number, sungStart: number, level: Strictness = 'normal',
 ): LineGrade {
+  const L = LEVELS[level];
+  const credit = (d: number) => (d <= L.full ? 1 : d >= L.zero ? 0 : 1 - (d - L.full) / (L.zero - L.full));
+  const LINE_SLACK = L.slack, MAX_SHIFT = L.maxShift;
   const pts: { t: number; m: number }[] = [];
   for (let k = 0; k < sung.length; k++) if (!Number.isNaN(sung[k])) pts.push({ t: sungStart + k * sungHop, m: sung[k] });
   const frames: number[] = [];
