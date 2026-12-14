@@ -3,7 +3,7 @@ import { PitchDetector } from './melody/pitch.js';
 // the waveform / piano-roll views.
 
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
-import { beatsBetween, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
+import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
 import { gradeTake, type Grade } from './practice/grade.ts';
 import { detectPhrases, MASTERED, notesIn, record, status, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
@@ -171,12 +171,14 @@ type Mode = 'mix' | Stem;
 const actx = new AudioContext();
 let buffers: Record<Stem, AudioBuffer> | null = null;
 const player = new StemPlayer(actx);
-// player → mode/fader gain per stem → master. While practising the levels are set
-// per segment on the player instead, and these sit at 1.
+// player → pan (hearing a take against the original) → mode/fader gain → master.
+// While practising or hearing a take the levels are set per segment on the
+// player instead, and these gains sit at 1.
 const gains: Record<Stem, GainNode> = { vocals: actx.createGain(), instrumental: actx.createGain() };
+const pans: Record<Stem, StereoPannerNode> = { vocals: new StereoPannerNode(actx), instrumental: new StereoPannerNode(actx) };
 const master = actx.createGain();
-player.out.vocals.connect(gains.vocals);
-player.out.instrumental.connect(gains.instrumental);
+player.out.vocals.connect(pans.vocals).connect(gains.vocals);
+player.out.instrumental.connect(pans.instrumental).connect(gains.instrumental);
 gains.vocals.connect(master);
 gains.instrumental.connect(master);
 master.connect(actx.destination);
@@ -201,31 +203,47 @@ function toBuffer(chs: Int16Array[]): AudioBuffer {
 // What you hear lags what the AudioContext is rendering by the output latency
 // (a few ms on built-in speakers, 150 ms+ over Bluetooth), so draw that far back.
 const heardDelay = () => (actx.outputLatency || 0) + (actx.baseLatency || 0);
+// Loop the selected phrase (with its pre-roll) without recording.
+let looping = false;
+let loopRange: { a: number; b: number } | null = null;
 const now = () => {
-  if (practice.active) return practiceTime();
-  return playing ? Math.max(offset, Math.min(offset + (actx.currentTime - startedAt - heardDelay()) * player.speed, current?.duration ?? 0)) : offset;
+  if (practice.active || hearing) return practiceTime();
+  if (!playing) return offset;
+  const t = Math.max(offset, offset + (actx.currentTime - startedAt - heardDelay()) * player.speed);
+  if (loopRange && t >= loopRange.b) return loopRange.a + ((t - loopRange.a) % (loopRange.b - loopRange.a));
+  return Math.min(t, current?.duration ?? 0);
 };
 
 function applyMode() {
   const set = (g: GainNode, v: number) => g.gain.setTargetAtTime(v, actx.currentTime, 0.015); // no clicks
-  set(gains.vocals, practice.active ? 1 : mode === 'instrumental' ? 0 : levels.vocals);
-  set(gains.instrumental, practice.active ? 1 : mode === 'vocals' ? 0 : levels.instrumental);
+  const perSeg = practice.active || hearing;
+  set(gains.vocals, perSeg ? 1 : mode === 'instrumental' ? 0 : levels.vocals);
+  set(gains.instrumental, perSeg ? 1 : mode === 'vocals' ? 0 : levels.instrumental);
   set(master, levels.master);
   localStorage.setItem('songmatch-levels', JSON.stringify(levels));
   document.querySelectorAll<HTMLButtonElement>('#mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
 }
 
-const stopSources = () => player.stop();
+// Sources outside the player: your take, when you hear it back.
+const sources: AudioBufferSourceNode[] = [];
+function stopSources() {
+  player.stop();
+  for (const s of sources.splice(0)) try { s.stop(); } catch {}
+}
 
 function play() {
   if (!buffers || !current || !player.ready) return;
   if (practice.active) stopPractice();
+  stopHearing();
   actx.resume();
   if (offset >= current.duration - 0.05) offset = 0;
+  loopRange = looping ? phraseLoop() : null;
+  if (loopRange && (offset < loopRange.a || offset >= loopRange.b - 0.05)) offset = loopRange.a;
   stopSources();
-  const when = actx.currentTime + player.lead;
-  player.play(when, offset, current.duration - offset, { vocals: 1, instrumental: 1 }, () => {
-    if (playing) { offset = current!.duration; pause(); }
+  const when = actx.currentTime + player.lead();
+  player.play(when, offset, current.duration - offset, { vocals: 1, instrumental: 1 }, {
+    loop: loopRange ?? undefined,
+    onEnd: () => { if (playing) { offset = current!.duration; pause(); } },
   });
   startedAt = when;
   playing = true;
@@ -275,6 +293,7 @@ async function setSpeed(s: number) {
   localStorage.setItem('songmatch-speed', String(s));
   if (s === player.speed) return;
   const wasPlaying = playing, wasPractising = practice.active;
+  stopHearing();
   if (wasPractising) stopPractice();
   else pause();
   player.speed = s;
@@ -307,7 +326,10 @@ async function preparePlayer() {
 }
 document.addEventListener('keydown', (e) => {
   if (!current || ['INPUT', 'SELECT'].includes((e.target as HTMLElement).tagName)) return;
-  if (e.code === 'Space') { e.preventDefault(); if (practice.active) stopPractice(); else playing ? pause() : play(); }
+  if (e.code === 'Space') { e.preventDefault(); if (practice.active) stopPractice(); else if (hearing) stopHearing(); else playing ? pause() : play(); }
+  if (e.key === 'l' || e.key === 'L') hearing ? stopHearing() : hearTake();
+  if (e.key === 'o' || e.key === 'O') setLoop(!looping);
+  if ((e.key === 'Delete' || e.key === 'Backspace') && !practice.active) deletePhrase();
   if (e.key === 't' || e.key === 'T') tap();
   if (e.key === 'h' || e.key === 'H') { hideBox.checked = !hideBox.checked; hideBox.onchange!(new Event('change')); }
   if (e.key === '[') stepPhrase(-1);
@@ -348,7 +370,9 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   if (meta.tempo === undefined) requestTempo(meta, i);
   if (!meta.phrases) { meta.phrases = detectPhrases(meta.notes, meta.tempo ?? null); updateSong(meta); }
   selected = meta.phrases[0]?.id ?? null;
+  stopHearing();
   lastTake = null;
+  $<HTMLButtonElement>('hearBtn').disabled = true;
   $('presult').innerHTML = '';
   showTempo();
   showPhrase();
@@ -495,7 +519,8 @@ lane.onclick = (e) => {
 function selectPhrase(id: string) {
   selected = id;
   const p = selectedPhrase()!;
-  if (!practice.active) { pause(); offset = Math.max(0, p.t0 - 0.5); }
+  // Looping: keep playing and jump to the new phrase (showPhrase restarts it).
+  if (!practice.active && !(looping && playing)) { pause(); offset = Math.max(0, p.t0 - 0.5); }
   showPhrase();
   draw();
 }
@@ -509,10 +534,34 @@ function stepPhrase(dir: number) {
 $('prevPhrase').onclick = () => stepPhrase(-1);
 $('nextPhrase').onclick = () => stepPhrase(1);
 
+function phraseLoop() {
+  const p = selectedPhrase();
+  if (!p) return null;
+  const pre = Number($<HTMLSelectElement>('preroll').value) * beat();
+  return { a: Math.max(0, p.t0 - pre), b: p.t1 + 0.3 };
+}
+
+function setLoop(on: boolean) {
+  looping = on && !!selectedPhrase();
+  $('loopBtn').classList.toggle('on', looping);
+  $('loopBtn').textContent = looping ? '⟳ Looping' : '⟳ Loop';
+  if (looping) { offset = phraseLoop()!.a; play(); }
+  else if (playing) { offset = now(); play(); }
+  else loopRange = null;
+}
+$('loopBtn').onclick = () => setLoop(!looping);
+
 function showPhrase() {
   const ps = phrases();
   const p = selectedPhrase();
   $<HTMLButtonElement>('practiceBtn').disabled = !p;
+  $<HTMLButtonElement>('loopBtn').disabled = !p;
+  $<HTMLButtonElement>('delPhrase').disabled = !p;
+  // Changed phrase or nudged its ends while looping: loop the new range.
+  if (looping && playing) {
+    const r = phraseLoop();
+    if (r && (!loopRange || r.a !== loopRange.a || r.b !== loopRange.b)) { offset = r.a; play(); }
+  }
   if (!p) { $('phraseName').textContent = ps.length ? 'No phrase selected' : 'No phrases found'; $('phraseInfo').textContent = ''; return; }
   const n = notesIn(current!.notes, p).length;
   const st = status(p);
@@ -552,8 +601,9 @@ $('redetect').onclick = async () => {
 };
 
 // Practice settings, remembered.
-const SETTINGS = ['preroll', 'countin', 'guide', 'autoNext'] as const;
-const saved = JSON.parse(localStorage.getItem('songmatch-practice') || '{"preroll":"4","countin":"1","guide":"0","autoNext":false}');
+const SETTINGS = ['preroll', 'countin', 'guide', 'autoNext', 'hearMode', 'hearInst', 'autoHear'] as const;
+const saved = { preroll: '4', countin: '1', guide: '0', autoNext: false, hearMode: 'lr', hearInst: true, autoHear: false,
+  ...JSON.parse(localStorage.getItem('songmatch-practice') || '{}') };
 for (const k of SETTINGS) {
   const el = $<HTMLInputElement>(k);
   if (el.type === 'checkbox') el.checked = !!saved[k]; else el.value = saved[k] ?? el.value;
@@ -573,23 +623,29 @@ for (const k of SETTINGS) {
 const recorder = new Recorder(actx);
 type Seg = { ctx0: number; ctx1: number; song0: number; rate: number };
 const practice = { active: false, segs: [] as Seg[], timers: [] as number[], rep: 0, hold: 0 };
-let lastTake: { phraseId: string; start: number; hop: number; pitch: Float32Array; grade: Grade } | null = null;
+let lastTake: { phraseId: string; start: number; rate: number; hop: number; pitch: Float32Array; grade: Grade; audio: Float32Array; gain: number } | null = null;
+let hearing = false;
 // Live pitch while you sing: song-time points, drawn green on pitch, red off.
 type LivePt = { t: number; midi: number };
 const live = { on: false, ctxStart: 0, songStart: 0, rate: 1, phraseId: '', pts: [] as LivePt[], lastAt: 0 };
 const LIVE_SIZE = 2048;
 const liveDet = new PitchDetector(actx.sampleRate, LIVE_SIZE, { minFreq: 65, maxFreq: 1100, threshold: 0.15 });
 
-/** Distance in semitones from the melody note sung at song time t, ignoring
- *  octave (so a low voice singing a high melody still matches); null = no note. */
+/** Distance in semitones from the nearest melody note around song time t,
+ *  ignoring octave (a low voice singing a high melody still matches); null =
+ *  no note. ±250 ms of slack, so a note drawn a little early or late doesn't
+ *  turn you red when you're singing it right. */
+const SLACK = 0.25;
 function offTarget(t: number, midi: number): number | null {
   if (!current) return null;
+  let best: number | null = null;
   for (const n of current.notes) {
-    if (t < n.t0 - 0.08 || t > n.t1 + 0.08) continue;
+    if (t < n.t0 - SLACK || t > n.t1 + SLACK) continue;
     const d = (((midi - n.midi) % 12) + 12) % 12;
-    return Math.min(d, 12 - d);
+    const dist = Math.min(d, 12 - d);
+    if (best === null || dist < best) best = dist;
   }
-  return null;
+  return best;
 }
 function matchColour(t: number, midi: number) {
   const d = offTarget(t, midi);
@@ -645,6 +701,8 @@ const later = (ctxTime: number, fn: () => void) => {
 };
 
 async function startPractice() {
+  stopHearing();
+  if (looping) setLoop(false);
   if (!current || !buffers || !selectedPhrase()) return;
   pause();
   try {
@@ -665,12 +723,14 @@ async function startPractice() {
 function stopPractice() {
   if (!practice.active) return;
   practice.active = false;
-  applyMode();
   practice.timers.forEach(clearTimeout);
   practice.timers = [];
   practice.segs = [];
   recorder.recording = false;
   live.on = false;
+  hearing = false;
+  pans.vocals.pan.value = 0;
+  applyMode();
   stopSources();
   offset = practice.hold;
   $('practiceBtn').textContent = 'Practice';
@@ -696,7 +756,7 @@ function rep() {
 
   // Song times above; ctx times below, which run 1/speed as long when slowed down.
   const rate = player.speed;
-  const T0 = actx.currentTime + Math.max(0.15, player.lead);
+  const T0 = actx.currentTime + Math.max(0.15, player.lead());
   practice.hold = from;
   const listenEnd = playSeg(T0, from, listenDur, levels.vocals, levels.instrumental);
   pstatus(rate === 1 ? 'Listen…' : `Listen… (${Math.round(rate * 100)}% speed)`);
@@ -723,12 +783,12 @@ function rep() {
     const audio = recorder.end(windowStart, turnEnd + lat);
     pstatus('Scoring…');
     const id = `${p.id}:${++practice.rep}`;
-    takes.set(id, { phraseId: p.id, start: from, rate });
+    takes.set(id, { phraseId: p.id, start: from, rate, audio: audio.slice() });
     analyser.postMessage({ type: 'take', id, audio, sampleRate: actx.sampleRate }, [audio.buffer]);
   });
 }
 
-const takes = new Map<string, { phraseId: string; start: number; rate: number }>();
+const takes = new Map<string, { phraseId: string; start: number; rate: number; audio: Float32Array }>();
 
 async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: number }) {
   const info = takes.get(m.id);
@@ -741,7 +801,10 @@ async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: 
     .map((n) => ({ ...n, t0: info.start + n.t0 * info.rate, t1: info.start + n.t1 * info.rate }))
     .filter((n) => n.t1 > p.t0 - 0.4 && n.t0 < p.t1 + 0.4);
   const grade = gradeTake(notesIn(current.notes, p), sung);
-  lastTake = { phraseId: p.id, start: info.start, hop: m.hop * info.rate, pitch: m.pitch, grade };
+  let peak = 0;
+  for (const v of info.audio) peak = Math.max(peak, Math.abs(v));
+  lastTake = { phraseId: p.id, start: info.start, rate: info.rate, hop: m.hop * info.rate, pitch: m.pitch, grade, audio: info.audio, gain: peak > 0 ? Math.min(10, 0.7 / peak) : 1 };
+  $<HTMLButtonElement>('hearBtn').disabled = false;
   const updated = record(p, grade.score);
   await savePhrase(updated);
   showResult(grade, updated);
@@ -752,8 +815,63 @@ async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: 
     const next = ps.slice(ps.indexOf(updated) + 1).find((q) => status(q) !== 'mastered');
     if (next) { selected = next.id; showPhrase(); }
   }
-  practice.timers.push(window.setTimeout(rep, 1600));
+  if ($<HTMLInputElement>('autoHear').checked) practice.timers.push(window.setTimeout(() => hearTake(() => practice.timers.push(window.setTimeout(rep, 700))), 900));
+  else practice.timers.push(window.setTimeout(rep, 1600));
 }
+
+// ---------------------------------------------------------------- listen back
+// Your take against the original: the take's first sample is song time
+// `lastTake.start` (latency already taken out), so both start together.
+
+const hearTimers: number[] = [];
+function stopHearing() {
+  if (!hearing) return;
+  hearing = false;
+  hearTimers.splice(0).forEach(clearTimeout);
+  stopSources();
+  practice.segs = [];
+  pans.vocals.pan.value = 0;
+  applyMode();
+}
+
+function hearTake(after?: () => void) {
+  const lt = lastTake;
+  if (!lt || !buffers || !current) return;
+  if (!after) { if (practice.active) stopPractice(); if (playing) pause(); }
+  stopHearing();
+  actx.resume();
+  stopSources();
+  practice.segs = [];
+  const mode = $<HTMLSelectElement>('hearMode').value;
+  const pan = { take: [0, 0], lr: [-1, 1], rl: [1, -1], both: [0, 0] }[mode] ?? [0, 0];
+  const dur = lt.audio.length / actx.sampleRate;
+  // The original at the speed you sang it at, so the two line up.
+  const T0 = actx.currentTime + Math.max(0.1, player.lead(lt.rate));
+  const take = actx.createBuffer(1, lt.audio.length, actx.sampleRate);
+  take.getChannelData(0).set(lt.audio);
+  const src = actx.createBufferSource();
+  src.buffer = take;
+  src.connect(new GainNode(actx, { gain: lt.gain })).connect(new StereoPannerNode(actx, { pan: pan[0] })).connect(master);
+  src.start(T0);
+  sources.push(src);
+  pans.vocals.pan.value = pan[1];
+  player.play(T0, lt.start, dur * lt.rate, {
+    vocals: mode !== 'take' ? levels.vocals : 0,
+    instrumental: $<HTMLInputElement>('hearInst').checked ? levels.instrumental : 0,
+  }, { rate: lt.rate });
+  practice.segs.push({ ctx0: T0, ctx1: T0 + dur, song0: lt.start, rate: lt.rate });
+  practice.hold = lt.start;
+  hearing = true;
+  applyMode();
+  pstatus(mode === 'take' ? 'Your take…' : mode === 'both' ? 'You + the original…' : `You (${mode === 'lr' ? 'left' : 'right'}) vs the original…`);
+  requestAnimationFrame(loop);
+  const t = window.setTimeout(() => {
+    stopHearing();
+    if (after) after(); else pstatus('Press Practice to go again, or L to hear it again.');
+  }, (T0 + dur - actx.currentTime) * 1000 + 100);
+  (after ? practice.timers : hearTimers).push(t);
+}
+$('hearBtn').onclick = () => hearTake();
 
 function showResult(g: Grade, p: Phrase) {
   const pct = Math.round(g.score * 100);
@@ -899,6 +1017,15 @@ function drawRoll(t: number) {
     g.fillRect(X(ph.t0) - 1, 0, 2, h);
     g.fillRect(X(ph.t1) - 1, 0, 2, h);
   }
+  // Dragging out a new phrase.
+  if (rollDrag?.moved) {
+    const a = Math.min(rollDrag.a, rollDrag.b), b = Math.max(rollDrag.a, rollDrag.b);
+    g.fillStyle = 'rgba(120,170,255,0.16)';
+    g.fillRect(X(a), 0, (b - a) * pxs, h);
+    g.fillStyle = 'rgba(120,170,255,0.9)';
+    g.fillRect(X(a) - 1, 0, 2, h);
+    g.fillRect(X(b) - 1, 0, 2, h);
+  }
   // Beat lines (bar lines brighter), or seconds without a tempo.
   const tempo = current!.tempo;
   if (tempo) {
@@ -1028,7 +1155,7 @@ function loop() {
   liveTick();
   draw();
   if (practice.active && recorder.recording) $('meter').style.width = `${Math.min(100, recorder.level() * 250)}%`;
-  if (playing || practice.active) requestAnimationFrame(loop);
+  if (playing || practice.active || hearing) requestAnimationFrame(loop);
 }
 
 overview.onclick = (e) => {
@@ -1036,13 +1163,80 @@ overview.onclick = (e) => {
   const r = overview.getBoundingClientRect();
   seek(((e.clientX - r.left) / r.width) * current.duration);
 };
+// Click the roll to jump; drag across it to make a phrase from that stretch
+// (snapped to beats; hold Alt for no snapping).
+let rollDrag: { a: number; b: number; x0: number; moved: boolean; viewStart: number } | null = null;
+let skipClick = false;
+const rollTime = (clientX: number, viewStart: number) => {
+  const r = roll.getBoundingClientRect();
+  return viewStart + (Math.max(GUTTER, clientX - r.left) - GUTTER) / ((r.width - GUTTER) / windowSec);
+};
+roll.addEventListener('pointerdown', (e) => {
+  if (!current || e.button !== 0 || e.clientX - roll.getBoundingClientRect().left < GUTTER) return;
+  const viewStart = rollStart(now());
+  const t = rollTime(e.clientX, viewStart);
+  rollDrag = { a: t, b: t, x0: e.clientX, moved: false, viewStart };
+  roll.setPointerCapture(e.pointerId);
+});
+roll.addEventListener('pointermove', (e) => {
+  if (!rollDrag) return;
+  if (!rollDrag.moved && Math.abs(e.clientX - rollDrag.x0) > 6) {
+    rollDrag.moved = true;
+    if (playing) { pause(); }
+    if (practice.active) stopPractice();
+    stopHearing();
+    rollDrag.viewStart = rollStart(now());
+  }
+  if (rollDrag.moved) { rollDrag.b = rollTime(e.clientX, rollDrag.viewStart); draw(); }
+});
+roll.addEventListener('pointerup', (e) => {
+  const d = rollDrag;
+  rollDrag = null;
+  if (!d || !d.moved) return;
+  skipClick = true;
+  makePhrase(Math.min(d.a, d.b), Math.max(d.a, d.b), !e.altKey);
+});
 roll.onclick = (e) => {
+  if (skipClick) { skipClick = false; return; }
   if (!current) return;
   const r = roll.getBoundingClientRect();
   const x = e.clientX - r.left;
   if (x < GUTTER) return;
   seek(rollStart(now()) + (x - GUTTER) / ((r.width - GUTTER) / windowSec));
 };
+
+async function makePhrase(a: number, b: number, snap: boolean) {
+  if (!current) return;
+  const tempo = current.tempo;
+  if (snap && tempo) { a = snapBeat(tempo, a, 'round'); b = snapBeat(tempo, b, 'round'); }
+  if (b - a < 0.3) return;
+  const fresh: Phrase = { id: `u${Date.now()}`, t0: a, t1: b, streak: 0, attempts: [] };
+  // Phrases it overlaps give way: trimmed, or dropped if little is left.
+  const kept: Phrase[] = [];
+  for (const q of phrases()) {
+    if (q.t1 <= a || q.t0 >= b) { kept.push(q); continue; }
+    const t = q.t0 < a ? { ...q, t1: a } : { ...q, t0: b };
+    if (t.t1 - t.t0 >= 0.5 && !(q.t0 >= a && q.t1 <= b)) kept.push(t);
+  }
+  current.phrases = [...kept, fresh].sort((x, y) => x.t0 - y.t0);
+  await updateSong(current);
+  selectPhrase(fresh.id);
+  offset = Math.max(0, a - 0.3);
+  draw();
+}
+
+async function deletePhrase() {
+  const p = selectedPhrase();
+  if (!current || !p) return;
+  const ps = phrases();
+  const i = ps.indexOf(p);
+  current.phrases = ps.filter((q) => q !== p);
+  await updateSong(current);
+  selected = (current.phrases[i] ?? current.phrases[i - 1])?.id ?? null;
+  showPhrase();
+  draw();
+}
+$('delPhrase').onclick = deletePhrase;
 function zoom(dir: number) {
   const i = ZOOMS.indexOf(windowSec);
   windowSec = ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, i + dir))];

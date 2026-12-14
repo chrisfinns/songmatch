@@ -61,6 +61,9 @@ IndexedDB `songmatch`: `songs` (title, length, pitch track, notes) and `audio`
 - **Phrases** are found from the rests in the vocal and snapped to the beat. Nudge in/out by a beat, or re-detect them.
 - **Practice**: a pre-roll, then the phrase, then a count-in, then you sing it back. The take is graded on the notes, in order; rhythm is lenient.
 - **Hide melody (H)**: target notes are hidden, but your own pitch line still shows, coloured **green** on pitch, **yellow** within a semitone, **red** off, **grey** where there's no note. It draws live while you sing.
+- **Make your own phrase**: drag across the piano roll (snaps to beats; hold Alt for no snap). Overlapped phrases are trimmed. Delete removes the selected one.
+- **Loop (O)**: loop the selected phrase with its pre-roll, just listening.
+- **Hear last take (L)**: your take alone, or against the original vocal panned left/right or centred, with or without the instrumental; optionally after every take.
 - Phrase lane: grey = not tried, red = needs practice, green = 3 passes (80%+) in a row.
 - Tempo: detected from the instrumental; ½× / 2× fix half or double time, **T** taps the beat to line up bar lines.
 

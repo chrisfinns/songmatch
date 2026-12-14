@@ -46,10 +46,11 @@ export class StemPlayer {
   }
 
   /** True when play() can start at the current speed. */
-  get ready() { return this._speed === 1 || (!!this.buffers && this.loaded === this.buffers); }
+  get ready() { return this.canPlay(this._speed); }
+  private canPlay(rate: number) { return !!this.buffers && (rate === 1 || this.loaded === this.buffers); }
 
   /** How far ahead of now to start, so the stretcher has the audio in time. */
-  get lead() { return this._speed === 1 ? 0.03 : this.latency + 0.03; }
+  lead(rate = this._speed) { return rate === 1 ? 0.03 : this.latency + 0.03; }
 
   /** Loads the stretcher with the current song (first time: the library too). */
   async prepare(): Promise<void> {
@@ -83,21 +84,29 @@ export class StemPlayer {
   }
 
   /** Plays song time [from, from + dur) from ctx time `when`, each stem at its
-   *  level. Returns the ctx time it ends. `onEnd` runs then, unless stopped first. */
-  play(when: number, from: number, dur: number, level: Record<Stem, number>, onEnd?: () => void): number {
-    if (!this.buffers || !this.ready) throw new Error('StemPlayer: not ready');
-    const end = when + dur / this._speed;
+   *  level, at `rate` (default: the speed). Returns the ctx time it ends; `onEnd`
+   *  runs then, unless stopped first. With `loop` it repeats song time [a, b)
+   *  until stopped, and `dur` is ignored. */
+  play(when: number, from: number, dur: number, level: Record<Stem, number>,
+    opts: { rate?: number; loop?: { a: number; b: number }; onEnd?: () => void } = {}): number {
+    const rate = opts.rate ?? this._speed;
+    const loop = opts.loop;
+    if (!this.buffers || !this.canPlay(rate)) throw new Error('StemPlayer: not ready');
+    const end = loop ? Infinity : when + dur / rate;
     for (const stem of STEMS) this.out[stem].gain.setValueAtTime(level[stem], when);
-    if (this._speed === 1) {
+    if (rate === 1) {
       for (const stem of STEMS) {
         const s = this.ctx.createBufferSource();
         s.buffer = this.buffers[stem];
+        if (loop) { s.loop = true; s.loopStart = loop.a; s.loopEnd = loop.b; }
         s.connect(this.out[stem]);
-        s.start(when, from, dur);
+        if (loop) s.start(when, from); else s.start(when, from, dur);
         this.sources.push(s);
       }
+    } else if (loop) {
+      this.stretch!.schedule({ output: when, active: true, input: from, rate, loopStart: loop.a, loopEnd: loop.b });
     } else {
-      this.stretch!.schedule({ output: when, active: true, input: from, rate: this._speed });
+      this.stretch!.schedule({ output: when, active: true, input: from, rate, loopStart: 0, loopEnd: 0 });
       this.stretch!.schedule({ output: end, active: false });
       // The stretcher reads a little past the end, so a cut can carry a blip of
       // what comes next. Fade it out instead.
@@ -107,7 +116,7 @@ export class StemPlayer {
         this.out[stem].gain.linearRampToValueAtTime(0, end);
       }
     }
-    if (onEnd) this.timers.push(window.setTimeout(onEnd, Math.max(0, end - this.ctx.currentTime) * 1000));
+    if (opts.onEnd && !loop) this.timers.push(window.setTimeout(opts.onEnd, Math.max(0, end - this.ctx.currentTime) * 1000));
     return end;
   }
 
