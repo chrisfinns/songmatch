@@ -576,16 +576,21 @@ const live = { on: false, ctxStart: 0, songStart: 0, phraseId: '', pts: [] as Li
 const LIVE_SIZE = 2048;
 const liveDet = new PitchDetector(actx.sampleRate, LIVE_SIZE, { minFreq: 65, maxFreq: 1100, threshold: 0.15 });
 
-/** Distance in semitones from the melody note sung at song time t, ignoring
- *  octave (so a low voice singing a high melody still matches); null = no note. */
+/** Distance in semitones from the nearest melody note around song time t,
+ *  ignoring octave (a low voice singing a high melody still matches); null =
+ *  no note. ±250 ms of slack, so a note drawn a little early or late doesn't
+ *  turn you red when you're singing it right. */
+const SLACK = 0.25;
 function offTarget(t: number, midi: number): number | null {
   if (!current) return null;
+  let best: number | null = null;
   for (const n of current.notes) {
-    if (t < n.t0 - 0.08 || t > n.t1 + 0.08) continue;
+    if (t < n.t0 - SLACK || t > n.t1 + SLACK) continue;
     const d = (((midi - n.midi) % 12) + 12) % 12;
-    return Math.min(d, 12 - d);
+    const dist = Math.min(d, 12 - d);
+    if (best === null || dist < best) best = dist;
   }
-  return null;
+  return best;
 }
 function matchColour(t: number, midi: number) {
   const d = offTarget(t, midi);
