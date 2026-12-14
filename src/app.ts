@@ -485,3 +485,20 @@ document.addEventListener('keydown', (e) => {
 addEventListener('resize', () => draw());
 
 refreshLibrary();
+
+// Dev server only: offer a reload when it has pulled and built a new version.
+(async () => {
+  const get = () => fetch('/__version', { cache: 'no-store' }).then((r) => (r.ok ? r.text() : null)).catch(() => null);
+  const first = await get();
+  if (!first) return; // not the dev server (e.g. Vercel)
+  const timer = setInterval(async () => {
+    const v = await get();
+    if (!v || v === first) return;
+    clearInterval(timer);
+    const bar = document.createElement('div');
+    bar.className = 'updatebar';
+    bar.innerHTML = 'A new version was pulled. <button>Reload</button>';
+    bar.querySelector('button')!.onclick = () => location.reload();
+    document.body.appendChild(bar);
+  }, 5000);
+})();
