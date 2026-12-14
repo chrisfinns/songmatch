@@ -5,7 +5,8 @@
 import { PitchDetector } from './pitch.js';
 import { segmentNotes } from './notes.js';
 
-export type Note = { t0: number; t1: number; midi: number };
+/** glide: a slide or swoop that never settled; midi is where the voice lingered longest. */
+export type Note = { t0: number; t1: number; midi: number; glide?: boolean };
 export type Melody = {
   hop: number; // seconds between pitch frames
   pitch: Float32Array; // MIDI note per frame (fractional), NaN where nothing is sung
@@ -96,7 +97,7 @@ export function analyzeVocal(
   }
   onProgress?.(1);
   const notes: Note[] = segmentNotes(frames, { gap: 0.08 });
-  return { hop: HOP, pitch, notes: includeScoops(refineBoundaries(notes, pitch), pitch) };
+  return { hop: HOP, pitch, notes: addGlides(includeScoops(refineBoundaries(notes, pitch), pitch), pitch) };
 }
 
 /**
@@ -175,4 +176,52 @@ export function includeScoops(notes: Note[], pitch: Float32Array, hop = HOP): No
     n.t0 = f * hop;
   });
   return out;
+}
+
+/**
+ * Slides and swoops never hold a pitch long enough for segmentNotes, so a sung
+ * stretch can end up with no note at all. Every uncovered voiced run of at
+ * least 120 ms that stands alone gets a glide note, pitched where the voice
+ * lingers longest (the 60 ms with the least pitch movement). A run touching a
+ * note is that note's scoop or fall-off and stretches it. Safe to run again.
+ */
+export function addGlides(notes: Note[], pitch: Float32Array, hop = HOP): Note[] {
+  const covered = new Uint8Array(pitch.length);
+  for (const n of notes) {
+    for (let f = Math.round(n.t0 / hop); f <= Math.min(pitch.length - 1, Math.round(n.t1 / hop)); f++) covered[f] = 1;
+  }
+  const out = notes.map((n) => ({ ...n }));
+  const minRun = Math.round(0.12 / hop);
+  const dwell = Math.max(3, Math.round(0.06 / hop));
+  for (let f = 0; f < pitch.length; ) {
+    if (covered[f] || Number.isNaN(pitch[f])) { f++; continue; }
+    const a = f;
+    // A run may hold a couple of unvoiced frames (consonants) without ending.
+    let gap = 0;
+    while (f < pitch.length && !covered[f] && gap <= 3) {
+      gap = Number.isNaN(pitch[f]) ? gap + 1 : 0;
+      f++;
+    }
+    let b = f - gap; // exclusive, trailing unvoiced frames trimmed
+    if (b - a < minRun) continue;
+    let best = Infinity;
+    let midi = NaN;
+    for (let w = a; w + dwell <= b; w++) {
+      const xs: number[] = [];
+      for (let k = w; k < w + dwell; k++) if (!Number.isNaN(pitch[k])) xs.push(pitch[k]);
+      if (xs.length < dwell - 1) continue;
+      const spread = Math.max(...xs) - Math.min(...xs);
+      if (spread < best) { best = spread; xs.sort((p, q) => p - q); midi = xs[xs.length >> 1]; }
+    }
+    if (Number.isNaN(midi)) continue;
+    // Touching a note: it's that note's fall-off (after it) or scoop (before
+    // it), not a note of its own. Stretch the note over it.
+    const touch = Math.round(0.03 / hop);
+    const before = out.find((n) => !n.glide && a - Math.round(n.t1 / hop) >= 0 && a - Math.round(n.t1 / hop) <= touch + 1);
+    const after = out.find((n) => !n.glide && Math.round(n.t0 / hop) - b >= 0 && Math.round(n.t0 / hop) - b <= touch);
+    if (before) before.t1 = (b - 1) * hop;
+    else if (after) after.t0 = a * hop;
+    else out.push({ t0: a * hop, t1: (b - 1) * hop, midi, glide: true });
+  }
+  return out.sort((p, q) => p.t0 - q.t0);
 }

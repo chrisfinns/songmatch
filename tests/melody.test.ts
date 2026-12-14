@@ -88,3 +88,35 @@ test('a note starts where the voice starts, scoop included', () => {
   assert.equal(Math.round(notes[0].midi), 60);
   assert.ok(Math.abs(notes[0].t0 - 0.5) < 0.03, `starts at ${notes[0].t0}`);
 });
+
+function swoop(shape: (t: number) => number, dur: number) {
+  const n = Math.round((dur + 1) * SR);
+  const x = new Float32Array(n);
+  let phase = 0;
+  for (let i = Math.round(0.5 * SR); i < Math.round((0.5 + dur) * SR); i++) {
+    const t = i / SR - 0.5;
+    phase += (2 * Math.PI * midiToFreq(shape(t))) / SR;
+    let s = 0;
+    for (let h = 1; h <= 10; h++) s += Math.sin(h * phase) / h;
+    x[i] = 0.15 * Math.min(1, (i - 0.5 * SR) / 300, ((0.5 + dur) * SR - i) / 300) * s;
+  }
+  return x;
+}
+
+test('a swoop that never settles gets a glide note where it lingers', () => {
+  // F3 up to C4 and straight back down, no held pitch at all.
+  const x = swoop((t) => (t < 0.18 ? 53 + (7 * t) / 0.18 : 60 - (7 * (t - 0.18)) / 0.18), 0.36);
+  const { notes } = analyzeVocal([x, x], SR);
+  assert.equal(notes.length, 1, JSON.stringify(notes));
+  assert.ok(Math.abs(notes[0].midi - 60) < 1.5, `lingers at ${notes[0].midi}`);
+  assert.ok(notes[0].t0 < 0.53, `starts at ${notes[0].t0}`);
+});
+
+test('a fall-off after a note belongs to that note', () => {
+  // Scoop up to C4, a brief touch, then a long fall: one note, at C4, covering the fall.
+  const x = swoop((t) => (t < 0.25 ? 53 + (7 * t) / 0.25 : t < 0.3 ? 60 : 60 - (6 * (t - 0.3)) / 0.2), 0.5);
+  const { notes } = analyzeVocal([x, x], SR);
+  assert.equal(notes.length, 1, JSON.stringify(notes));
+  assert.equal(Math.round(notes[0].midi), 60);
+  assert.ok(notes[0].t0 < 0.56 && notes[0].t1 > 0.9, JSON.stringify(notes[0]));
+});

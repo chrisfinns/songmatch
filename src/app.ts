@@ -1,7 +1,7 @@
 // SongMatch app shell: library, adding songs (split + melody), playback, and
 // the waveform / piano-roll views.
 
-import { cleanPitch, includeScoops, type Note } from './melody/analyze.ts';
+import { addGlides, cleanPitch, includeScoops, type Note } from './melody/analyze.ts';
 import {
   clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, usage,
   type SongMeta, type Stem,
@@ -281,7 +281,7 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   buffers = { vocals: toBuffer(v), instrumental: toBuffer(i) };
   peaks = computePeaks(v[0], v[1]);
   cleanPitch(meta.pitch); // songs added before these passes existed
-  meta.notes = includeScoops(meta.notes, meta.pitch, meta.hop);
+  meta.notes = addGlides(includeScoops(meta.notes, meta.pitch, meta.hop), meta.pitch, meta.hop);
   view = fitView(rollStart(0), true) ?? view;
   $<HTMLButtonElement>('play').disabled = false;
   applyMode();
@@ -423,11 +423,22 @@ function drawRoll(t: number) {
     const m = Math.round(n.midi);
     const x = X(n.t0), wd = Math.max(2, (n.t1 - n.t0) * pxs);
     const active = t >= n.t0 && t <= n.t1;
-    g.fillStyle = active ? '#9be7b5' : '#5fd38d';
     g.beginPath();
     g.roundRect(x, Y(m) - rowH * 0.42, wd, rowH * 0.84, 3);
-    g.fill();
-    if (wd > 26 && rowH >= 10) labels.push([noteName(m), x + 4, Y(m)]);
+    if (n.glide) {
+      // A slide that never settled: hollow, at the pitch it lingered on.
+      g.fillStyle = active ? 'rgba(155,231,181,0.35)' : 'rgba(95,211,141,0.18)';
+      g.fill();
+      g.setLineDash([4, 3]);
+      g.lineWidth = 1.5;
+      g.strokeStyle = '#5fd38d';
+      g.stroke();
+      g.setLineDash([]);
+    } else {
+      g.fillStyle = active ? '#9be7b5' : '#5fd38d';
+      g.fill();
+    }
+    if (wd > 26 && rowH >= 10) labels.push([(n.glide ? '~' : '') + noteName(m), x + 4, Y(m)]);
   }
 
   // Pitch track.
