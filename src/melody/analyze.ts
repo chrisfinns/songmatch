@@ -10,12 +10,14 @@ export type Note = { t0: number; t1: number; midi: number; glide?: boolean };
 export type Melody = {
   hop: number; // seconds between pitch frames
   pitch: Float32Array; // MIDI note per frame (fractional), NaN where nothing is sung
+  /** 0–1 per frame: how strongly it's sung (loudness × clarity). Fades at phrase tails. */
+  strength: Float32Array;
   notes: Note[];
 };
 
 export const HOP = 0.01;
 /** Bump when analysis changes enough that stored songs should be re-analysed. */
-export const ANALYSIS_VERSION = 3;
+export const ANALYSIS_VERSION = 4;
 
 export type Sensitivity = 'standard' | 'sensitive' | 'very';
 export const SENSITIVITY: Record<Sensitivity, { label: string; clarity: number; gate: number; edgeClarity: number; edgeGate: number }> = {
@@ -122,7 +124,14 @@ export function analyzeVocal(
   const db = Float32Array.from(rms, (r) => 20 * Math.log10(r + 1e-9));
   const shaped = addGlides(includeScoops(refineBoundaries(notes, pitch), pitch), pitch);
   const loudDb = 20 * Math.log10(loud + 1e-9);
-  return { hop: HOP, pitch, notes: extendOnsets(splitSyllables(shaped, pitch, db), db, loudDb) };
+  const strength = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    if (Number.isNaN(pitch[i])) continue;
+    const l = Math.min(1, Math.max(0, (db[i] - (loudDb - 30)) / 26)); // −30 dB → 0, −4 dB → 1
+    const c = Math.min(1, Math.max(0, (clarity[i] - 0.35) / 0.55));
+    strength[i] = l * (0.4 + 0.6 * c);
+  }
+  return { hop: HOP, pitch, strength, notes: extendOnsets(splitSyllables(shaped, pitch, db), db, loudDb) };
 }
 
 /**

@@ -4,7 +4,7 @@ import { PitchDetector } from './melody/pitch.js';
 
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
 import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
-import { gradeTake, type Grade } from './practice/grade.ts';
+import { foldDist, gradeLine, LINE_SLACK, type LineGrade } from './practice/grade.ts';
 import { detectPhrases, MASTERED, notesIn, record, status, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
 import {
@@ -143,6 +143,7 @@ worker.onmessage = async (e) => {
       bytes: [...m.vocals, ...m.instrumental].reduce((a: number, c: Int16Array) => a + c.byteLength, 0),
       hop: m.melody.hop,
       pitch: m.melody.pitch,
+      strength: m.melody.strength,
       notes: m.melody.notes,
       analysis: { version: ANALYSIS_VERSION, sensitivity: DEFAULT_SENSITIVITY },
       tempo: m.tempo ? { ...m.tempo, version: TEMPO_VERSION } : null,
@@ -350,7 +351,7 @@ analyser.onmessage = async (e) => {
   analysing.delete(id);
   showAnalysing();
   if (error || !sensitivity) { if (error) alert(`Could not analyse the melody: ${error}`); return; }
-  const update = { hop: melody.hop, pitch: melody.pitch, notes: melody.notes, analysis: { version: ANALYSIS_VERSION, sensitivity } };
+  const update = { hop: melody.hop, pitch: melody.pitch, strength: melody.strength, notes: melody.notes, analysis: { version: ANALYSIS_VERSION, sensitivity } };
   const open = current && current.id === id ? current : null;
   const meta = open ?? songs.find((s) => s.id === id);
   if (!meta) return;
@@ -430,6 +431,10 @@ $('tap').onclick = tap;
 
 let selected: string | null = null;
 let hideMelody = localStorage.getItem('songmatch-hide') === '1';
+let showNotes = localStorage.getItem('songmatch-notes') !== '0';
+const notesBox = $<HTMLInputElement>('showNotes');
+notesBox.checked = showNotes;
+notesBox.onchange = () => { showNotes = notesBox.checked; localStorage.setItem('songmatch-notes', showNotes ? '1' : '0'); draw(); };
 const hideBox = $<HTMLInputElement>('hideMelody');
 hideBox.checked = hideMelody;
 hideBox.onchange = () => { hideMelody = hideBox.checked; localStorage.setItem('songmatch-hide', hideMelody ? '1' : '0'); draw(); };
@@ -568,7 +573,7 @@ for (const k of SETTINGS) {
 const recorder = new Recorder(actx);
 type Seg = { ctx0: number; ctx1: number; song0: number };
 const practice = { active: false, segs: [] as Seg[], timers: [] as number[], rep: 0, hold: 0 };
-let lastTake: { phraseId: string; start: number; hop: number; pitch: Float32Array; grade: Grade; audio: Float32Array; gain: number } | null = null;
+let lastTake: { phraseId: string; start: number; hop: number; pitch: Float32Array; grade: LineGrade; audio: Float32Array; gain: number } | null = null;
 let hearing = false;
 // Live pitch while you sing: song-time points, drawn green on pitch, red off.
 type LivePt = { t: number; midi: number };
@@ -576,19 +581,17 @@ const live = { on: false, ctxStart: 0, songStart: 0, phraseId: '', pts: [] as Li
 const LIVE_SIZE = 2048;
 const liveDet = new PitchDetector(actx.sampleRate, LIVE_SIZE, { minFreq: 65, maxFreq: 1100, threshold: 0.15 });
 
-/** Distance in semitones from the nearest melody note around song time t,
+/** Distance in semitones from the melody's pitch line around song time t,
  *  ignoring octave (a low voice singing a high melody still matches); null =
- *  no note. ±250 ms of slack, so a note drawn a little early or late doesn't
- *  turn you red when you're singing it right. */
-const SLACK = 0.25;
+ *  the singer is silent there. ±250 ms of slack, as in grading. */
 function offTarget(t: number, midi: number): number | null {
   if (!current) return null;
+  const { pitch, hop } = current;
   let best: number | null = null;
-  for (const n of current.notes) {
-    if (t < n.t0 - SLACK || t > n.t1 + SLACK) continue;
-    const d = (((midi - n.midi) % 12) + 12) % 12;
-    const dist = Math.min(d, 12 - d);
-    if (best === null || dist < best) best = dist;
+  for (let k = Math.max(0, Math.floor((t - LINE_SLACK) / hop)); k <= Math.min(pitch.length - 1, (t + LINE_SLACK) / hop); k++) {
+    if (Number.isNaN(pitch[k])) continue;
+    const d = foldDist(midi, pitch[k]);
+    if (best === null || d < best) best = d;
   }
   return best;
 }
@@ -741,11 +744,9 @@ async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: 
   if (!info || !current || !practice.active) return;
   const p = phrases().find((q) => q.id === info.phraseId);
   if (!p) return;
-  // Take time → song time; keep what you sang around the phrase.
-  const sung = m.notes
-    .map((n) => ({ ...n, t0: n.t0 + info.start, t1: n.t1 + info.start }))
-    .filter((n) => n.t1 > p.t0 - 0.4 && n.t0 < p.t1 + 0.4);
-  const grade = gradeTake(notesIn(current.notes, p), sung);
+  // Graded on the pitch line, not the note estimates.
+  const hop = current.hop;
+  const grade = gradeLine(current.pitch, current.strength, hop, Math.floor(p.t0 / hop), Math.ceil(p.t1 / hop), m.pitch, m.hop, info.start);
   let peak = 0;
   for (const v of info.audio) peak = Math.max(peak, Math.abs(v));
   lastTake = { phraseId: p.id, start: info.start, hop: m.hop, pitch: m.pitch, grade, audio: info.audio, gain: peak > 0 ? Math.min(10, 0.7 / peak) : 1 };
@@ -816,20 +817,18 @@ function hearTake(after?: () => void) {
 }
 $('hearBtn').onclick = () => hearTake();
 
-function showResult(g: Grade, p: Phrase) {
+function showResult(g: LineGrade, p: Phrase) {
   const pct = Math.round(g.score * 100);
   const pass = p.attempts[p.attempts.length - 1].pass;
   const st = status(p);
-  pstatus(`Score ${pct}% · ${g.hits} of ${g.total} notes · ` +
-    (st === 'mastered' ? 'Mastered!' : pass ? `${p.streak}/${MASTERED} in a row` : 'again'));
-  const chips = g.notes.map((n) => {
-    const name = noteName(Math.round(n.target.midi));
-    const detail = n.cents == null ? 'missed' : `${n.cents > 0 ? '+' : ''}${Math.round(n.cents)}¢`;
-    return `<span class="chip ${n.hit ? 'hit' : 'miss'}" title="${detail}">${name} ${n.hit ? '✓' : detail}</span>`;
-  }).join('');
-  const oct = g.octave ? `<span class="note">Sung ${Math.abs(g.octave / 12)} octave${Math.abs(g.octave) > 12 ? 's' : ''} ${g.octave > 0 ? 'lower' : 'higher'}, which counts.</span>` : '';
-  const extra = g.extra ? `<span class="note">${g.extra} extra note${g.extra > 1 ? 's' : ''} sung (not counted against you).</span>` : '';
-  $('presult').innerHTML = `<span class="score ${pass ? 'pass' : 'fail'}">${pct}%</span>${chips}${oct}${extra}`;
+  pstatus(`Score ${pct}% on pitch · ` + (st === 'mastered' ? 'Mastered!' : pass ? `${p.streak}/${MASTERED} in a row` : 'again'));
+  const notes: string[] = [];
+  if (!g.sungAny) notes.push("Didn't hear you: check the mic and its level.");
+  else {
+    notes.push('Green on the line: you matched it. Red: you missed it.');
+    if (g.shift) notes.push(`You were ${Math.abs(g.shift).toFixed(1)} s ${g.shift > 0 ? 'late' : 'early'} overall (allowed).`);
+  }
+  $('presult').innerHTML = `<span class="score ${pass ? 'pass' : 'fail'}">${pct}%</span>` + notes.map((n) => `<span class="note">${n}</span>`).join('');
 }
 
 function closeSong() {
@@ -990,45 +989,47 @@ function drawRoll(t: number) {
     g.fillRect(X(k * 0.01), h - bh, Math.max(1, pxs * 0.01), bh);
   }
 
-  // Notes (names drawn last, over the pitch line). Hidden: sing it from memory.
+  // Note estimates: faint, for reference only (not graded). Hidden: sing from memory.
   const labels: [string, number, number][] = [];
-  for (const n of hideMelody ? [] : current!.notes) {
+  for (const n of hideMelody || !showNotes ? [] : current!.notes) {
     if (n.t1 < t0 || n.t0 > t0 + windowSec) continue;
     const m = Math.round(n.midi);
     const x = X(n.t0), wd = Math.max(2, (n.t1 - n.t0) * pxs);
-    const active = t >= n.t0 && t <= n.t1;
     g.beginPath();
     g.roundRect(x, Y(m) - rowH * 0.42, wd, rowH * 0.84, 3);
-    if (n.glide) {
-      // A slide that never settled: hollow, at the pitch it lingered on.
-      g.fillStyle = active ? 'rgba(155,231,181,0.35)' : 'rgba(95,211,141,0.18)';
-      g.fill();
-      g.setLineDash([4, 3]);
-      g.lineWidth = 1.5;
-      g.strokeStyle = '#5fd38d';
-      g.stroke();
-      g.setLineDash([]);
-    } else {
-      g.fillStyle = active ? '#9be7b5' : '#5fd38d';
-      g.fill();
-    }
+    g.fillStyle = 'rgba(95,211,141,0.13)';
+    g.fill();
+    g.lineWidth = 1;
+    g.strokeStyle = 'rgba(95,211,141,0.35)';
+    if (n.glide) g.setLineDash([4, 3]);
+    g.stroke();
+    g.setLineDash([]);
     if (wd > 26 && rowH >= 10) labels.push([(n.glide ? '~' : '') + noteName(m), x + 4, Y(m)]);
   }
 
-  // Pitch track.
-  const { pitch, hop } = current!;
-  g.strokeStyle = 'rgba(255,255,255,0.75)';
-  g.lineWidth = 1.5;
-  g.beginPath();
-  let pen = false;
-  for (let k = Math.floor(t0 / hop); k < (hideMelody ? 0 : Math.min(pitch.length, (t0 + windowSec) / hop)); k++) {
-    const p = pitch[k];
-    if (Number.isNaN(p) || p < lo - 1 || p > hi + 1) { pen = false; continue; }
-    const x = X(k * hop), y = h - (p - lo + 0.5) * rowH;
-    pen ? g.lineTo(x, y) : g.moveTo(x, y);
-    pen = true;
+  // The melody's pitch line as a "worm": thick and bright where it's sung
+  // strongly, thin and faded where it's weak (breaths, phrase tails). After a
+  // take it shows where you matched it (green) and where you didn't (red).
+  const { pitch, hop, strength } = current!;
+  const graded = !live.on && lastTake && ph && lastTake.phraseId === ph.id ? lastTake.grade : null;
+  g.lineCap = 'round';
+  const k0 = Math.max(0, Math.floor(t0 / hop) - 1), k1 = Math.min(pitch.length - 1, Math.ceil((t0 + windowSec) / hop) + 1);
+  for (let k = k0; k < (hideMelody ? k0 : k1); k++) {
+    const a = pitch[k], b = pitch[k + 1];
+    if (Number.isNaN(a) || Number.isNaN(b)) continue;
+    const st = strength ? Math.max(strength[k], strength[k + 1]) : 0.8;
+    let col = '140,200,255';
+    const gi = graded ? k - graded.first : -1;
+    const c = graded && gi >= 0 && gi < graded.credit.length ? graded.credit[gi] : NaN;
+    if (!Number.isNaN(c)) col = c >= 0.99 ? '95,224,140' : c > 0 ? '255,209,102' : '255,92,92';
+    g.strokeStyle = `rgba(${col},${(0.18 + 0.82 * st).toFixed(3)})`;
+    g.lineWidth = 1.5 + Math.min(rowH * 0.55, 10) * st;
+    g.beginPath();
+    g.moveTo(X(k * hop), h - (a - lo + 0.5) * rowH);
+    g.lineTo(X((k + 1) * hop), h - (b - lo + 0.5) * rowH);
+    g.stroke();
   }
-  g.stroke();
+  g.lineCap = 'butt';
 
   // Your pitch, coloured by how close it is to the melody: live while you sing,
   // then your last take. Works with the melody hidden too.
@@ -1061,28 +1062,13 @@ function drawRoll(t: number) {
   else if (lastTake && ph && lastTake.phraseId === ph.id) {
     const lt = lastTake;
     const pts: LivePt[] = [];
-    for (let k = 0; k < lt.pitch.length; k++) if (!Number.isNaN(lt.pitch[k])) pts.push({ t: lt.start + k * lt.hop, midi: lt.pitch[k] + lt.grade.octave });
+    for (let k = 0; k < lt.pitch.length; k++) if (!Number.isNaN(lt.pitch[k])) pts.push({ t: lt.start + k * lt.hop, midi: lt.pitch[k] });
     drawSung(pts, lt.hop * 1.5);
   }
-  if (!live.on && lastTake && ph && lastTake.phraseId === ph.id) {
-    for (const gn of lastTake.grade.notes) {
-      if (gn.hit || hideMelody) continue;
-      const n = gn.target;
-      g.strokeStyle = '#ff6b6b';
-      g.lineWidth = 2;
-      g.beginPath();
-      g.roundRect(X(n.t0) - 2, Y(Math.round(n.midi)) - rowH * 0.5, Math.max(4, (n.t1 - n.t0) * pxs) + 4, rowH, 4);
-      g.stroke();
-    }
-  }
-
   g.font = `600 ${Math.min(13, rowH * 0.6)}px system-ui`;
   g.textBaseline = 'middle';
   for (const [text, x, y] of labels) {
-    g.lineWidth = 3;
-    g.strokeStyle = 'rgba(95,211,141,0.9)';
-    g.strokeText(text, x, y);
-    g.fillStyle = '#0b1a10';
+    g.fillStyle = 'rgba(155,231,181,0.55)';
     g.fillText(text, x, y);
   }
 

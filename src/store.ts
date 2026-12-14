@@ -17,6 +17,7 @@ export type SongMeta = {
   bytes: number; // stem audio stored
   hop: number;
   pitch: Float32Array;
+  strength?: Float32Array;
   notes: Note[];
   /** How the melody was found; songs from before this field are re-analysed. */
   analysis?: { version: number; sensitivity: Sensitivity };

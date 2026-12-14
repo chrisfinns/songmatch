@@ -83,3 +83,75 @@ export function gradeTake(target: Note[], sung: Note[]): Grade {
   const hits = best.notes.filter((n) => n.hit).length;
   return { notes: best.notes, hits, total: t.length, score: t.length ? hits / t.length : 0, extra: best.extra, octave: best.octave };
 }
+
+// ---------------------------------------------------------------- line grading
+//
+// Graded on the pitch line itself, not on note estimates. Every frame of the
+// melody where the singer is voiced earns credit for the closest pitch you
+// sang near that moment: full within ±50¢, falling to none at 125¢, in any
+// octave. Strong frames count more than weak ones (phrase tails, breaths).
+// Rhythm is lenient: the take may be shifted as a whole by up to ±0.5 s
+// (we find the best shift and tell you), then each moment may be off by up
+// to ±0.25 s more.
+
+export type LineGrade = {
+  score: number; // 0–1, strength-weighted share of the line you matched
+  shift: number; // seconds you were late (+) or early (−) overall
+  /** Credit per melody frame from `first` (NaN where the melody is silent). */
+  credit: Float32Array;
+  first: number;
+  sungAny: boolean;
+};
+
+export const LINE_SLACK = 0.25;
+const MAX_SHIFT = 0.5;
+
+/** Semitones between two pitches, ignoring octave (0–6). */
+export function foldDist(a: number, b: number): number {
+  const d = (((a - b) % 12) + 12) % 12;
+  return Math.min(d, 12 - d);
+}
+const credit = (d: number) => (d <= 0.5 ? 1 : d >= 1.25 ? 0 : 1 - (d - 0.5) / 0.75);
+
+/**
+ * target: melody pitch per frame (`hop` s apart, NaN = silent) and its
+ * strength (0–1); frames [i0, i1) are the phrase. sung: your pitch per frame
+ * (`sungHop` s apart, frame 0 at song time `sungStart`).
+ */
+export function gradeLine(
+  target: Float32Array, strength: Float32Array | undefined, hop: number, i0: number, i1: number,
+  sung: Float32Array, sungHop: number, sungStart: number,
+): LineGrade {
+  const pts: { t: number; m: number }[] = [];
+  for (let k = 0; k < sung.length; k++) if (!Number.isNaN(sung[k])) pts.push({ t: sungStart + k * sungHop, m: sung[k] });
+  const frames: number[] = [];
+  for (let i = Math.max(0, i0); i < Math.min(target.length, i1); i++) if (!Number.isNaN(target[i])) frames.push(i);
+  const w = (i: number) => 0.15 + 0.85 * (strength?.[i] ?? 1);
+  const out = new Float32Array(Math.max(0, i1 - i0)).fill(NaN);
+  if (!frames.length) return { score: 0, shift: 0, credit: out, first: i0, sungAny: pts.length > 0 };
+
+  // Best credit for melody frame i if the take is shifted by `shift`.
+  const best = (i: number, shift: number, slack = LINE_SLACK) => {
+    const t = i * hop + shift;
+    let lo = 0, hi = pts.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (pts[mid].t < t - slack) lo = mid + 1; else hi = mid; }
+    let c = 0;
+    for (let j = lo; j < pts.length && pts[j].t <= t + slack; j++) {
+      c = Math.max(c, credit(foldDist(pts[j].m, target[i])));
+      if (c === 1) break;
+    }
+    return c;
+  };
+  const total = frames.reduce((s, i) => s + w(i), 0);
+  const scoreAt = (shift: number, slack = LINE_SLACK) => frames.reduce((s, i) => s + w(i) * best(i, shift, slack), 0) / total;
+
+  // How late or early you were overall: the shift that fits with tight timing.
+  let shift = 0, tight = scoreAt(0, 0.03);
+  for (let s = -MAX_SHIFT; s <= MAX_SHIFT + 1e-9; s += 0.02) {
+    const v = scoreAt(s, 0.03);
+    if (v > tight + 0.01) { tight = v; shift = s; }
+  }
+  const score = Math.max(scoreAt(shift), scoreAt(0));
+  for (const i of frames) out[i - i0] = best(i, shift);
+  return { score, shift: Math.abs(shift) < 0.05 ? 0 : shift, credit: out, first: i0, sungAny: pts.length > 0 };
+}
