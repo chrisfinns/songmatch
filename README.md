@@ -36,3 +36,4 @@ which multi-threaded WASM needs. `vercel.json` sets the same headers in producti
 | Machine | Backend | Speed |
 |---|---|---|
 | Cloud container, 4 cores, headless Chromium | WASM, 4 threads | 2.2× song length (30 s took 65 s) |
+| Mac mini, Chrome | WebGPU | 0.77× song length (30 s took 23 s; ~2.4 min for a 3-min song) |
