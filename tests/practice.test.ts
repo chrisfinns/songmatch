@@ -59,3 +59,49 @@ test('a very short phrase joins its nearer neighbour', () => {
   assert.equal(ps.length, 2);
   assert.ok(ps[0].t1 > 2.5);
 });
+
+test('gradeLine: matching contour scores high, even late, an octave down, or loose in time', async () => {
+  const { gradeLine } = await import('../src/practice/grade.ts');
+  const hop = 0.01;
+  // Melody: 1 s at 60, slide to 64, 1 s at 64, then 0.5 s at 62 (frames 0–300).
+  const target = new Float32Array(300).fill(NaN);
+  for (let i = 0; i < 300; i++) target[i] = i < 100 ? 60 : i < 120 ? 60 + (i - 100) / 5 : i < 220 ? 64 : i < 250 ? 62 : NaN;
+  const g0 = gradeLine(target, undefined, hop, 0, 300, target, hop, 0);
+  assert.ok(g0.score > 0.99, `exact ${g0.score}`);
+  const late = gradeLine(target, undefined, hop, 0, 300, target.map((m) => m - 12), hop, 0.3, 'easy');
+  assert.ok(late.score > 0.95, `late+octave ${late.score}`);
+  assert.ok(Math.abs(late.shift - 0.3) < 0.06, `shift ${late.shift}`);
+  // Normal: 0.25 s late is fine; 0.6 s late is not.
+  assert.ok(gradeLine(target, undefined, hop, 0, 300, target, hop, 0.25).score > 0.95);
+  assert.ok(gradeLine(target, undefined, hop, 0, 300, target, hop, 0.6).score < 0.8);
+  // 30 cents flat: full credit on Normal, partial on Strict.
+  const flat30 = target.map((m) => m - 0.3);
+  assert.ok(gradeLine(target, undefined, hop, 0, 300, flat30, hop, 0).score > 0.95);
+  const st = gradeLine(target, undefined, hop, 0, 300, flat30, hop, 0, 'strict').score;
+  assert.ok(st < 0.9 && st > 0.5, `strict 30c ${st}`);
+  // 60 cents off: fails Normal.
+  assert.ok(gradeLine(target, undefined, hop, 0, 300, target.map((m) => m + 0.6), hop, 0).score < 0.6);
+  const sharp = gradeLine(target, undefined, hop, 0, 300, target.map((m) => m + 2), hop, 0, 'easy');
+  assert.ok(sharp.score < 0.4, `a tone sharp ${sharp.score}`); // still crosses the right pitches in slides
+  const flat = gradeLine(target, undefined, hop, 0, 300, new Float32Array(300).fill(67), hop, 0);
+  assert.ok(flat.score < 0.05, `one wrong pitch throughout ${flat.score}`);
+  // Sung 20 % slower: drifts up to 0.5 s by the end; slack + shift absorb most of it.
+  const slow = new Float32Array(360).fill(NaN);
+  for (let k = 0; k < 360; k++) slow[k] = target[Math.floor(k / 1.2)];
+  const s = gradeLine(target, undefined, hop, 0, 300, slow, hop, 0, 'easy');
+  assert.ok(s.score > 0.85, `slower ${s.score}`);
+  const sn = gradeLine(target, undefined, hop, 0, 300, slow, hop, 0).score;
+  assert.ok(sn < s.score, `normal is stricter on drifting rhythm ${sn}`);
+  const none = gradeLine(target, undefined, hop, 0, 300, new Float32Array(300).fill(NaN), hop, 0);
+  assert.equal(none.score, 0);
+  assert.equal(none.sungAny, false);
+});
+
+test('gradeLine: weak frames (phrase tails) count less', async () => {
+  const { gradeLine } = await import('../src/practice/grade.ts');
+  const target = new Float32Array(200).fill(62);
+  const strength = Float32Array.from({ length: 200 }, (_, i) => (i < 150 ? 1 : 0));
+  const sung = Float32Array.from({ length: 200 }, (_, i) => (i < 150 ? 62 : NaN)); // dropped the faded tail
+  const g = gradeLine(target, strength, 0.01, 0, 200, sung, 0.01, 0);
+  assert.ok(g.score > 0.9, `${g.score}`);
+});

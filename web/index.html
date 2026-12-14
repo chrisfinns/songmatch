@@ -150,7 +150,7 @@
         <label>Master <input type="range" id="lvl-master" min="0" max="150" step="1"><output id="lvl-master-out"></output></label>
       </div>
       <canvas id="overview"></canvas>
-      <canvas id="lane" title="Phrases: grey = not tried, red = still practising, green = mastered. Click one to select it."></canvas>
+      <canvas id="lane"></canvas>
       <div class="rollbar">Zoom <button id="zoomIn" title="Zoom in (+)">+</button><span id="zoomLabel">6 s</span><button id="zoomOut" title="Zoom out (−)">−</button>
         <span class="sep"></span>
         <label>Pitch detection <select id="sensitivity">
@@ -161,6 +161,7 @@
         <span id="analysing" hidden>Analysing…</span>
         <span class="sep"></span>
         <label title="Hide the melody so you sing it from memory (H)"><input type="checkbox" id="hideMelody"> Hide melody</label>
+        <label title="Faint note estimates over the pitch line (not graded)"><input type="checkbox" id="showNotes" checked> Notes</label>
         <span class="sep"></span>
         <span id="tempo" title="Detected tempo. Tap along to the beat while it plays (or press T) to line the grid up.">♩ –</span>
         <button id="tempoHalf" title="Half the tempo">½×</button><button id="tempoDouble" title="Double the tempo">2×</button>
@@ -183,6 +184,11 @@
           <label>Pre-roll <select id="preroll"><option value="0">None</option><option value="2">2 beats</option><option value="4">1 bar</option><option value="8">2 bars</option></select></label>
           <label>Count-in <select id="countin"><option value="1">1 beat</option><option value="2">2 beats</option><option value="4">4 beats</option></select></label>
           <label>Guide vocal on your turn <select id="guide"><option value="0">Off</option><option value="0.3">Quiet</option><option value="1">Full</option></select></label>
+          <label title="How close in pitch and timing counts as a match">Grading <select id="strict">
+            <option value="easy">Easy (±50¢, ±0.25 s)</option>
+            <option value="normal">Normal (±35¢, ±0.12 s)</option>
+            <option value="strict">Strict (±25¢, ±0.06 s)</option>
+          </select></label>
           <label><input type="checkbox" id="autoNext"> Next phrase once mastered</label>
           <button id="delPhrase" disabled title="Delete this phrase (Delete)">Delete phrase</button>
           <button id="redetect" title="Find the phrases again from the melody">Re-detect phrases</button>
