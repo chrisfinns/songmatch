@@ -3,8 +3,13 @@
 Sing-back practice for real songs. Load a song, split off the vocal, pick a phrase,
 hear it, sing it back, get graded on the melody. Runs entirely in the browser.
 
-**Current stage: split test.** One page that separates a song into vocal and
-instrumental in the browser and reports how long it took.
+**Current stage: library + melody.** Add an MP3: it is split into vocal and
+instrumental, the melody is pulled from the vocal, and all of it is stored in the
+browser so a song is only split once. The song view plays full mix / vocal /
+instrumental over a waveform and a piano roll of the sung notes. The Storage panel
+deletes single songs, clears all songs, or clears the cached model.
+
+`split-test.html` is the original split speed test.
 
 ## Run locally
 
@@ -13,7 +18,8 @@ npm install
 npm run dev           # http://localhost:5173
 ```
 
-Pick an MP3, press **Split**, then **Copy report**. Leave "First 30 s only" on for a quick timing.
+Add an MP3 with **Choose MP3…**. `?short=30` in the URL splits only the first 30 s,
+for quick testing. `npm test` runs the melody tests.
 
 `npm run dev` serves with `Cross-Origin-Opener-Policy` / `Cross-Origin-Embedder-Policy`,
 which multi-threaded WASM needs. `vercel.json` sets the same headers in production.
@@ -30,6 +36,18 @@ which multi-threaded WASM needs. `vercel.json` sets the same headers in producti
   refuses files over 100 MB. The worker fetches both, joins them and checks the SHA-256
   from `model/manifest.json`. To re-split after changing the model:
   `split -n 2 -d -a 1 htdemucs.onnx model/htdemucs.onnx.part` and update the manifest.
+
+## How the melody is found
+
+`src/melody/`: the vocal is low-passed and decimated to 14.7 kHz, YIN (from pitchmatch)
+gives a pitch every 10 ms, frames are gated by clarity and loudness relative to the
+singing, and pitchmatch's `segmentNotes` turns that into notes. A last pass moves each
+note boundary to where the pitch actually changes. A 3-minute vocal takes a few seconds.
+
+## Storage
+
+IndexedDB `songmatch`: `songs` (title, length, pitch track, notes) and `audio`
+(16-bit stems, about 60 MB per 3-minute song). The model sits in Cache Storage.
 
 ## Measured
 

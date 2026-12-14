@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { analyzeVocal } from '../src/melody/analyze.ts';
+
+const SR = 44100;
+const midiToFreq = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
+
+/** A voice-like line: harmonics, 5.5 Hz vibrato (±30¢), short gaps between notes, a rest. */
+function sing(line: { midi: number | null; dur: number }[]) {
+  const total = line.reduce((s, n) => s + n.dur, 0);
+  const out = new Float32Array(Math.ceil(total * SR));
+  let t0 = 0;
+  let phase = 0;
+  for (const n of line) {
+    const len = Math.floor(n.dur * SR);
+    const sung = Math.floor(len * 0.9); // small breath before the next note
+    if (n.midi !== null) {
+      for (let i = 0; i < sung; i++) {
+        const t = i / SR;
+        const f = midiToFreq(n.midi + 0.3 * Math.sin(2 * Math.PI * 5.5 * t));
+        phase += (2 * Math.PI * f) / SR;
+        const env = Math.min(1, i / 400, (sung - i) / 400);
+        let s = 0;
+        for (let h = 1; h <= 10; h++) s += Math.sin(h * phase) / h;
+        out[Math.floor(t0 * SR) + i] = 0.15 * env * s + 0.002 * (Math.random() * 2 - 1);
+      }
+    }
+    t0 += n.dur;
+  }
+  return out;
+}
+
+test('finds the notes of a sung line, with timing', () => {
+  const line = [
+    { midi: 60, dur: 0.5 }, { midi: 62, dur: 0.5 }, { midi: 64, dur: 0.25 }, { midi: 67, dur: 0.75 },
+    { midi: null, dur: 0.6 },
+    { midi: 69, dur: 0.4 }, { midi: 67, dur: 0.4 }, { midi: 57, dur: 0.8 }, { midi: 74, dur: 0.6 },
+  ];
+  const x = sing(line);
+  const { notes, pitch, hop } = analyzeVocal([x, x], SR);
+  const want = line.filter((n) => n.midi !== null).map((n) => n.midi);
+  assert.deepEqual(notes.map((n) => Math.round(n.midi)), want, JSON.stringify(notes));
+  // Onsets within 40 ms.
+  let t = 0;
+  const starts: number[] = [];
+  for (const n of line) { if (n.midi !== null) starts.push(t); t += n.dur; }
+  notes.forEach((n, i) => assert.ok(Math.abs(n.t0 - starts[i]) < 0.04, `note ${i} starts at ${n.t0}, want ${starts[i]}`));
+  // Rest is unvoiced.
+  const restFrame = Math.round(2.3 / hop);
+  assert.ok(Number.isNaN(pitch[restFrame]));
+});
+
+test('a 3-minute song analyses in reasonable time', () => {
+  const x = sing(Array.from({ length: 360 }, (_, i) => ({ midi: 55 + (i % 12), dur: 0.5 })));
+  const t = performance.now();
+  analyzeVocal([x, x], SR);
+  const ms = performance.now() - t;
+  console.log(`3 min of vocal analysed in ${(ms / 1000).toFixed(1)} s`);
+  assert.ok(ms < 20000);
+});

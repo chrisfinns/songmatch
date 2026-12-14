@@ -1,14 +1,18 @@
 /// <reference lib="webworker" />
-// Runs the vocal/instrumental split off the main thread.
-// Messages in:  { type: 'split', left, right, sampleRate, modelBase }
+// Runs the vocal/instrumental split off the main thread, then (optionally)
+// finds the melody in the vocal.
+// Messages in:  { type: 'split', left, right, sampleRate, modelBase, preferGpu, analyze }
 // Messages out: { type: 'status' | 'progress' | 'done' | 'error', ... }
+//   done: { vocals: Int16Array[2], instrumental: Int16Array[2], melody?, timings, backend }
 
 import * as ort from 'onnxruntime-web';
 import { separateTracks } from './apply.ts';
 import { ONNXHTDemucs } from './onnx-htdemucs.ts';
+import { analyzeVocal } from '../melody/analyze.ts';
+import { MODEL_CACHE } from '../store.ts';
 
 let model: ONNXHTDemucs | undefined;
-const CACHE = 'songmatch-model-v1';
+const CACHE = MODEL_CACHE;
 
 const post = (msg: any, transfer: Transferable[] = []) => (self as any).postMessage(msg, transfer);
 
@@ -49,7 +53,7 @@ async function fetchModel(base: string): Promise<{ weights: ArrayBuffer; cached:
 
 self.addEventListener('message', async (e: MessageEvent) => {
   if (e.data.type !== 'split') return;
-  const { left, right, sampleRate, modelBase, preferGpu } = e.data;
+  const { left, right, sampleRate, modelBase, preferGpu, analyze } = e.data;
   try {
     const timings: Record<string, number> = {};
     if (!model) {
@@ -75,7 +79,7 @@ self.addEventListener('message', async (e: MessageEvent) => {
     const tracks = await separateTracks(
       model,
       { channelData: [left, right], sampleRate },
-      (step, total) => post({ type: 'progress', step, total, elapsed: performance.now() - t }),
+      (step, total) => post({ type: 'progress', phase: 'split', step, total, elapsed: performance.now() - t }),
     );
     timings.split = performance.now() - t;
 
@@ -89,12 +93,31 @@ self.addEventListener('message', async (e: MessageEvent) => {
         for (let i = 0; i < n; i++) dst[i] += src[i];
       }
     }
-    const voc = tracks.vocals.channelData.map((ch) => ch.slice());
+    let melody;
+    if (analyze) {
+      const t = performance.now();
+      post({ type: 'status', text: 'Finding the melody…' });
+      melody = analyzeVocal(tracks.vocals.channelData, sampleRate, (p) =>
+        post({ type: 'progress', phase: 'melody', step: p, total: 1 }),
+      );
+      timings.melody = performance.now() - t;
+    }
+    const voc = tracks.vocals.channelData.map(toInt16);
+    const ins = inst.map(toInt16);
     post(
-      { type: 'done', vocals: voc, instrumental: inst, timings, backend: model.backend },
-      [...voc, ...inst].map((a) => a.buffer),
+      { type: 'done', vocals: voc, instrumental: ins, melody, timings, backend: model.backend },
+      [...voc, ...ins].map((a) => a.buffer),
     );
   } catch (err: any) {
     post({ type: 'error', text: String(err?.message || err) });
   }
 });
+
+function toInt16(x: Float32Array): Int16Array {
+  const out = new Int16Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    const v = Math.max(-1, Math.min(1, x[i]));
+    out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  return out;
+}

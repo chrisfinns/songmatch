@@ -85,7 +85,7 @@ worker.onmessage = (e) => {
   if (m.type === 'status') {
     setStatus(m.text);
     if (m.backend) Object.assign(run, { backend: m.backend, threads: m.threads });
-  } else if (m.type === 'progress') {
+  } else if (m.type === 'progress' && m.phase === 'split') {
     bar.value = m.total ? m.step / m.total : 0;
     if (m.step > 0) {
       const eta = (m.elapsed / m.step) * (m.total - m.step);
@@ -93,7 +93,8 @@ worker.onmessage = (e) => {
     }
   } else if (m.type === 'done') {
     Object.assign(run, m.timings);
-    showResult(m.vocals, m.instrumental);
+    const f32 = (chs: Int16Array[]) => chs.map((c) => Float32Array.from(c, (v) => v / 0x8000));
+    showResult(f32(m.vocals), f32(m.instrumental));
   } else if (m.type === 'error') {
     setStatus(`Split failed: ${m.text}`, true);
     go.disabled = false;

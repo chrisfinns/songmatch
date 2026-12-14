@@ -1,0 +1,139 @@
+// Melody from the vocal stem: a pitch track (one value every 10 ms) and the
+// notes it breaks into. Pure: no DOM, no audio APIs, so it runs in a worker
+// and under node for tests.
+
+import { PitchDetector } from './pitch.js';
+import { segmentNotes } from './notes.js';
+
+export type Note = { t0: number; t1: number; midi: number };
+export type Melody = {
+  hop: number; // seconds between pitch frames
+  pitch: Float32Array; // MIDI note per frame (fractional), NaN where nothing is sung
+  notes: Note[];
+};
+
+export const HOP = 0.01;
+const FACTOR = 3; // 44.1 kHz → 14.7 kHz: plenty for a voice, ~9× less work for YIN
+const WINDOW = 768; // ~52 ms at 14.7 kHz, enough for a 65 Hz fundamental
+
+/** Low-pass (windowed sinc, cutoff just under the new Nyquist) and keep every `factor`th sample. */
+export function decimate(x: Float32Array, factor: number): Float32Array {
+  const taps = 16 * factor + 1;
+  const mid = (taps - 1) / 2;
+  const fc = 0.45 / factor;
+  const h = new Float32Array(taps);
+  let sum = 0;
+  for (let i = 0; i < taps; i++) {
+    const n = i - mid;
+    const sinc = n === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * n) / (Math.PI * n);
+    const w = 0.42 - 0.5 * Math.cos((2 * Math.PI * i) / (taps - 1)) + 0.08 * Math.cos((4 * Math.PI * i) / (taps - 1));
+    h[i] = sinc * w;
+    sum += h[i];
+  }
+  for (let i = 0; i < taps; i++) h[i] /= sum;
+  const out = new Float32Array(Math.floor(x.length / factor));
+  for (let o = 0; o < out.length; o++) {
+    const c = o * factor;
+    let acc = 0;
+    for (let k = 0; k < taps; k++) {
+      const j = c + k - mid;
+      if (j >= 0 && j < x.length) acc += h[k] * x[j];
+    }
+    out[o] = acc;
+  }
+  return out;
+}
+
+const percentile = (xs: Float32Array | number[], p: number) => {
+  const s = Array.from(xs).sort((a, b) => a - b);
+  return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : 0;
+};
+
+export function analyzeVocal(
+  channels: Float32Array[],
+  sampleRate: number,
+  onProgress?: (done: number) => void,
+): Melody {
+  const n = channels[0].length;
+  const mono = new Float32Array(n);
+  for (const ch of channels) for (let i = 0; i < n; i++) mono[i] += ch[i] / channels.length;
+
+  const x = decimate(mono, FACTOR);
+  const sr = sampleRate / FACTOR;
+  const det = new PitchDetector(sr, WINDOW, { minFreq: 65, maxFreq: 1100, threshold: 0.15 });
+  const hop = Math.round(sr * HOP);
+  const count = Math.floor(x.length / hop);
+  const freq = new Float32Array(count);
+  const clarity = new Float32Array(count);
+  const rms = new Float32Array(count);
+  const win = new Float32Array(WINDOW);
+
+  for (let i = 0; i < count; i++) {
+    // Window centred on the frame time.
+    const start = i * hop - WINDOW / 2;
+    for (let k = 0; k < WINDOW; k++) {
+      const j = start + k;
+      win[k] = j >= 0 && j < x.length ? x[j] : 0;
+    }
+    const r = det.detect(win);
+    freq[i] = r.freq;
+    clarity[i] = r.clarity;
+    rms[i] = r.rms;
+    if (onProgress && i % 2000 === 0) onProgress(i / count);
+  }
+
+  // The stem is near-silent between lines, so gate relative to how loud the singing is.
+  const loud = percentile(rms.filter((v) => v > 1e-4), 0.95);
+  const gate = Math.max(0.002, loud * 0.06);
+  const pitch = new Float32Array(count).fill(NaN);
+  const frames: { t: number; freq: number }[] = [];
+  for (let i = 0; i < count; i++) {
+    if (freq[i] > 0 && clarity[i] >= 0.75 && rms[i] >= gate) {
+      pitch[i] = 69 + 12 * Math.log2(freq[i] / 440);
+      frames.push({ t: i * HOP, freq: freq[i] });
+    }
+  }
+  onProgress?.(1);
+  const notes: Note[] = segmentNotes(frames, { gap: 0.08 });
+  return { hop: HOP, pitch, notes: refineBoundaries(notes, pitch) };
+}
+
+/**
+ * segmentNotes finds a step to the next note from a smoothed pitch trend,
+ * which lags the real change, and drops the short fragment it leaves in the
+ * middle of the step. Where two notes are joined by sung frames (no rest),
+ * give those frames (short unvoiced blips allowed) to whichever note they are nearer, so the boundary sits
+ * where the pitch actually changes.
+ */
+function refineBoundaries(notes: Note[], pitch: Float32Array): Note[] {
+  const out = notes.map((n) => ({ ...n }));
+  const fr = (t: number) => Math.round(t / HOP);
+  for (let i = 1; i < out.length; i++) {
+    const prev = out[i - 1];
+    const cur = out[i];
+    const a = fr(prev.t1);
+    const b = fr(cur.t0);
+    if (b - a > 20) continue; // a rest, not a step
+    // Joined = no unvoiced stretch longer than the gap segmentNotes allows (80 ms).
+    let quiet = 0;
+    let joined = true;
+    for (let f = a + 1; f < b; f++) {
+      quiet = Number.isNaN(pitch[f]) ? quiet + 1 : 0;
+      if (quiet > 8) joined = false;
+    }
+    if (!joined) continue;
+    const from = Math.max(fr(prev.t0) + 1, Math.min(a + 1, b - 10));
+    for (let f = from; f <= b; f++) {
+      const p = pitch[f];
+      if (Number.isNaN(p)) continue;
+      if (Math.abs(p - cur.midi) < Math.abs(p - prev.midi)) {
+        cur.t0 = f * HOP;
+        let last = f - 1;
+        while (last > fr(prev.t0) && Number.isNaN(pitch[last])) last--;
+        prev.t1 = Math.max(prev.t0, last * HOP);
+        break;
+      }
+    }
+  }
+  return out;
+}

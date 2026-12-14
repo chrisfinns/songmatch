@@ -6,7 +6,7 @@ rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist/ort', { recursive: true });
 
 await build({
-  entryPoints: { 'split-test': 'src/split-test.ts', 'split-worker': 'src/split/worker.ts' },
+  entryPoints: { app: 'src/app.ts', 'split-test': 'src/split-test.ts', 'split-worker': 'src/split/worker.ts' },
   bundle: true,
   format: 'esm',
   target: 'es2022',

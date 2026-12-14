@@ -10,7 +10,7 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/ja
 
 createServer((req, res) => {
   let path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
-  if (path.endsWith('/')) path += 'split-test.html';
+  if (path.endsWith('/')) path += 'index.html';
   const file = join(ROOT, path);
   let st;
   try { st = statSync(file); } catch { res.writeHead(404).end('not found'); return; }
