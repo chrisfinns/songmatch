@@ -1,12 +1,15 @@
 /// <reference lib="webworker" />
 // Runs the vocal/instrumental split off the main thread, then (optionally)
 // finds the melody in the vocal.
-// Messages in:  { type: 'split', left, right, sampleRate, modelBase, preferGpu, analyze, sensitivity }
-//               { type: 'analyze', id, vocals: Int16Array[], sampleRate, sensitivity } → { type: 'analyzed', id, melody }
-//               { type: 'tempo', id, channels: Int16Array[], sampleRate } → { type: 'tempo', id, tempo }
+// Messages in:  { type: 'split', left, right, sampleRate, modelBase, preferGpu, analyze, sensitivity, encode }
+//               { type: 'analyze', id, vocals: PCM[], sampleRate, sensitivity } → { type: 'analyzed', id, melody }
+//               { type: 'tempo', id, channels: PCM[], sampleRate } → { type: 'tempo', id, tempo }
 //               { type: 'take', id, audio: Float32Array, sampleRate } → { type: 'take', id, notes, pitch, hop }
+//               { type: 'encode', key, channels: PCM[], sampleRate } → { type: 'encoded', key, stem: Mp3Stem } or { …, error }
+//   (PCM: Float32Array, or Int16Array from songs stored before MP3)
 // Messages out: { type: 'status' | 'progress' | 'done' | 'error', ... }
-//   done: { vocals: Int16Array[2], instrumental: Int16Array[2], melody?, timings, backend }
+//   done: { vocals, instrumental, melody?, timings, backend }: each stem an Mp3Stem
+//         if `encode` was asked for, else Int16Array[2]
 
 import * as ort from 'onnxruntime-web';
 import { separateTracks } from './apply.ts';
@@ -14,6 +17,13 @@ import { ONNXHTDemucs } from './onnx-htdemucs.ts';
 import { analyzeVocal } from '../melody/analyze.ts';
 import { MODEL_CACHE } from '../store.ts';
 import { estimateTempo } from '../melody/tempo.ts';
+import { encodeStem } from './encode.ts';
+import type { Mp3Stem } from '../stems.ts';
+
+const MP3_WASM = new URL('mp3.wasm', self.location.href).href;
+const toFloat = (chs: (Float32Array | Int16Array)[]) =>
+  chs.map((c) => (c instanceof Float32Array ? c : Float32Array.from(c, (v) => v / 0x8000)));
+const stemTransfer = (s: Mp3Stem) => [s.mp3.buffer, ...(s.mark ? [s.mark.samples.buffer] : [])] as ArrayBuffer[];
 
 let model: ONNXHTDemucs | undefined;
 const CACHE = MODEL_CACHE;
@@ -59,8 +69,7 @@ self.addEventListener('message', async (e: MessageEvent) => {
   if (e.data.type === 'analyze') {
     const { id, vocals, sampleRate, sensitivity } = e.data;
     try {
-      const chs = (vocals as Int16Array[]).map((c) => Float32Array.from(c, (v) => v / 0x8000));
-      post({ type: 'analyzed', id, melody: analyzeVocal(chs, sampleRate, undefined, sensitivity) });
+      post({ type: 'analyzed', id, melody: analyzeVocal(toFloat(vocals), sampleRate, undefined, sensitivity) });
     } catch (err: any) {
       post({ type: 'analyzed', id, error: String(err?.message || err) });
     }
@@ -68,8 +77,17 @@ self.addEventListener('message', async (e: MessageEvent) => {
   }
   if (e.data.type === 'tempo') {
     const { id, channels, sampleRate } = e.data;
-    const chs = (channels as Int16Array[]).map((c) => Float32Array.from(c, (v) => v / 0x8000));
-    post({ type: 'tempo', id, tempo: estimateTempo(chs, sampleRate) });
+    post({ type: 'tempo', id, tempo: estimateTempo(toFloat(channels), sampleRate) });
+    return;
+  }
+  if (e.data.type === 'encode') {
+    const { key, channels, sampleRate } = e.data;
+    try {
+      const stem = await encodeStem(channels, sampleRate, MP3_WASM);
+      post({ type: 'encoded', key, stem }, stemTransfer(stem));
+    } catch (err: any) {
+      post({ type: 'encoded', key, error: String(err?.message || err) });
+    }
     return;
   }
   if (e.data.type === 'take') {
@@ -79,7 +97,7 @@ self.addEventListener('message', async (e: MessageEvent) => {
     return;
   }
   if (e.data.type !== 'split') return;
-  const { left, right, sampleRate, modelBase, preferGpu, analyze, sensitivity } = e.data;
+  const { left, right, sampleRate, modelBase, preferGpu, analyze, sensitivity, encode } = e.data;
   try {
     const timings: Record<string, number> = {};
     if (!model) {
@@ -132,6 +150,18 @@ self.addEventListener('message', async (e: MessageEvent) => {
       timings.melody = performance.now() - t;
     }
     const tempo = analyze ? estimateTempo(inst, sampleRate) : null;
+    if (encode) {
+      const t = performance.now();
+      post({ type: 'status', text: 'Compressing…' });
+      const vocals = await encodeStem(tracks.vocals.channelData, sampleRate, MP3_WASM);
+      const instrumental = await encodeStem(inst, sampleRate, MP3_WASM);
+      timings.encode = performance.now() - t;
+      post(
+        { type: 'done', vocals, instrumental, melody, tempo, timings, backend: model.backend },
+        [...stemTransfer(vocals), ...stemTransfer(instrumental)],
+      );
+      return;
+    }
     const voc = tracks.vocals.channelData.map(toInt16);
     const ins = inst.map(toInt16);
     post(

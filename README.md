@@ -44,7 +44,7 @@ peaks around 1.2–1.3 GB and splitting around 3 GB; iOS Safari kills the tab we
 before that, and the page just reloads. So:
 
 - **Export** a song with ⤓ in the library: one `.songmatch` file with both stems,
-  the melody, the beat grid and your practice progress (about 64 MB for 3 minutes).
+  the melody, the beat grid and your practice progress (about 15 MB for 3 minutes).
 - **Import song…** on the other device (AirDrop it to Files, or use iCloud Drive).
   Importing a song that's already there asks before replacing it. A `.songmatch`
   picked with **Choose MP3…** is imported too.
@@ -62,7 +62,19 @@ note boundary to where the pitch actually changes. A 3-minute vocal takes a few 
 ## Storage
 
 IndexedDB `songmatch`: `songs` (title, length, pitch track, notes) and `audio`
-(16-bit stems, about 60 MB per 3-minute song). The model sits in Cache Storage.
+(the stems as 320 kbps MP3, about 15 MB per 3-minute song). The model sits in Cache Storage.
+
+- The melody and tempo are found from the split's full-precision output, before it's
+  encoded. The MP3s are for playback (and for re-analysing if you change Pitch detection:
+  measured against the original, the notes come out the same).
+- Encoding is LAME in WASM (`wasm-media-encoders`, in the split worker, ~60× real time).
+  Decoding is the browser's own `decodeAudioData`.
+- MP3 decoders pad the start differently (Chromium adds 1105 samples). Each stem stores
+  a 4096-sample snippet of itself and where it was; after decoding it's found again and
+  the stem is shifted back, so the stems stay sample-aligned with the melody everywhere.
+  See `src/stems.ts`.
+- Songs stored before this (16-bit PCM, about 4× the size) are converted in the
+  background when the app opens; the Storage panel shows it while it runs.
 
 ## Measured
 

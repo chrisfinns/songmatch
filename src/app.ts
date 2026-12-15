@@ -9,9 +9,10 @@ import { detectPhrases, MASTERED, notesIn, PASS, record, status as statusOf, typ
 import { Recorder } from './practice/recorder.ts';
 import { StemPlayer } from './playback/player.ts';
 import {
-  clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, updateSong, usage,
+  clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, replaceStems, saveSong, STEMS, updateSong, usage,
   type SongMeta, type Stem,
 } from './store.ts';
+import { decodeStems, isMp3, stemBytes, type Mp3Stem, type StoredStem } from './stems.ts';
 import { setupPhone } from './phone.ts';
 import { isSongFile, readSongFile, songFile, songFileName } from './transfer.ts';
 
@@ -40,6 +41,7 @@ const fmtMB = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.
 
 let songs: SongMeta[] = [];
 let current: SongMeta | null = null;
+let shrinking = ''; // which older song is being compressed to MP3, e.g. "2 of 5"
 
 async function refreshLibrary() {
   songs = await listSongs();
@@ -75,6 +77,7 @@ async function refreshStorage() {
   const u = await usage();
   $('storage').innerHTML = `
     <div>Songs: <b>${songs.length}</b> · <b>${fmtMB(songBytes)}</b></div>
+    ${shrinking ? `<div>Compressing older songs to MP3… <span title="Songs added before stems were stored as MP3 take about 4× the space">(${shrinking})</span></div>` : ''}
     <div>Separation model: <b>${model ? `cached (${MODEL_MB} MB)` : 'not downloaded'}</b></div>
     ${u ? `<div>This site in total: <b>${fmtMB(u.used)}</b> of ${fmtMB(u.quota)} available <span title="The browser updates this figure with a delay after you clear something">(updates with a delay)</span></div>` : ''}`;
   $<HTMLButtonElement>('clearSongs').disabled = songs.length === 0;
@@ -146,7 +149,7 @@ addFile.onchange = async () => {
     const right = (buf.numberOfChannels > 1 ? buf.getChannelData(1) : buf.getChannelData(0)).slice(0, n);
     pending = { title: file.name.replace(/\.[^.]+$/, ''), duration: n / RATE };
     worker.postMessage(
-      { type: 'split', left, right, sampleRate: RATE, modelBase: MODEL_BASE, preferGpu: true, analyze: true, sensitivity: DEFAULT_SENSITIVITY },
+      { type: 'split', left, right, sampleRate: RATE, modelBase: MODEL_BASE, preferGpu: true, analyze: true, sensitivity: DEFAULT_SENSITIVITY, encode: true },
       [left.buffer, right.buffer],
     );
   } catch (e: any) {
@@ -185,12 +188,13 @@ async function importSongs(files: File[]) {
   if (failed.length) setAdd(`Could not import ${failed.join('; ')}.${failed.some((f) => f.includes('not a SongMatch')) ? ' To add an MP3, use Choose MP3 instead.' : ''}`, true);
   else setAdd(last ? `Imported “${last.title}”.` : '');
   if (last) openSong(last);
+  shrinkOldSongs(); // a file exported before MP3 brings 16-bit stems
 }
 
 async function exportSong(meta: SongMeta, btn: HTMLButtonElement) {
   btn.disabled = true;
   try {
-    const [vocals, instrumental] = await Promise.all([loadStem(meta.id, 'vocals'), loadStem(meta.id, 'instrumental')]);
+    const [vocals, instrumental] = await Promise.all(STEMS.map((s) => loadStem(meta.id, s)));
     if (!vocals || !instrumental) throw new Error('its audio is missing');
     const url = URL.createObjectURL(songFile(meta, { vocals, instrumental }));
     const a = document.createElement('a');
@@ -218,14 +222,15 @@ worker.onmessage = async (e) => {
   } else if (m.type === 'done') {
     splitEnded();
     const id = crypto.randomUUID();
-    const stems: Record<Stem, Int16Array[]> = { vocals: m.vocals, instrumental: m.instrumental };
+    const stems: Record<Stem, Mp3Stem> = { vocals: m.vocals, instrumental: m.instrumental };
     const meta: SongMeta = {
       id,
       title: pending!.title,
       duration: pending!.duration,
       addedAt: Date.now(),
       sampleRate: RATE,
-      bytes: [...m.vocals, ...m.instrumental].reduce((a: number, c: Int16Array) => a + c.byteLength, 0),
+      bytes: stemBytes(stems.vocals) + stemBytes(stems.instrumental),
+      codec: 'mp3',
       hop: m.melody.hop,
       pitch: m.melody.pitch,
       strength: m.melody.strength,
@@ -284,15 +289,6 @@ let mode: Mode = 'mix';
 let playing = false;
 let offset = 0; // song time when paused, or when playback started
 let startedAt = 0; // actx time playback started
-
-function toBuffer(chs: Int16Array[]): AudioBuffer {
-  const b = actx.createBuffer(chs.length, chs[0].length, RATE);
-  chs.forEach((c, i) => {
-    const out = b.getChannelData(i);
-    for (let k = 0; k < c.length; k++) out[k] = c[k] / 0x8000;
-  });
-  return b;
-}
 
 // What you hear lags what the AudioContext is rendering by the output latency
 // (a few ms on built-in speakers, 150 ms+ over Bluetooth), so draw that far back.
@@ -450,7 +446,7 @@ document.addEventListener('keydown', (e) => {
 let peaks: Float32Array = new Float32Array(0); // max |vocal| per 10 ms
 let view = { lo: 55, hi: 67 }; // pitch rows shown (fractional while easing)
 
-async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
+async function openSong(meta: SongMeta, stems?: Record<Stem, StoredStem>) {
   pause();
   current = meta;
   offset = 0;
@@ -461,13 +457,20 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   $('title').textContent = meta.title;
   $<HTMLButtonElement>('play').disabled = true;
   buffers = null;
-  const v = stems?.vocals ?? (await loadStem(meta.id, 'vocals'));
-  const i = stems?.instrumental ?? (await loadStem(meta.id, 'instrumental'));
+  let loaded: Record<Stem, AudioBuffer> | null;
+  try {
+    loaded = await loadBuffers(meta, stems);
+  } catch (e: any) {
+    if (current === meta) alert(`Could not load this song’s audio: ${e?.message || e}`);
+    return;
+  }
   if (current !== meta) return; // another song was picked meanwhile
-  if (!v || !i) { alert('This song’s audio is missing. Delete it and add it again.'); return; }
-  buffers = { vocals: toBuffer(v), instrumental: toBuffer(i) };
+  if (!loaded) { alert('This song’s audio is missing. Delete it and add it again.'); return; }
+  buffers = loaded;
+  const v = buffers.vocals;
+  const i = buffers.instrumental;
   player.setBuffers(buffers);
-  peaks = computePeaks(v[0], v[1]);
+  peaks = computePeaks(v.getChannelData(0), v.getChannelData(v.numberOfChannels > 1 ? 1 : 0));
   $<HTMLSelectElement>('sensitivity').value = meta.analysis?.sensitivity ?? DEFAULT_SENSITIVITY;
   view = fitView(rollStart(0), true) ?? view;
   preparePlayer();
@@ -485,23 +488,34 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   if ((meta.analysis?.version ?? 1) < ANALYSIS_VERSION) reanalyse(meta, meta.analysis?.sensitivity ?? DEFAULT_SENSITIVITY, v);
 }
 
+/** A song's stems, decoded for playback. null if its audio is missing. */
+async function loadBuffers(meta: SongMeta, stems?: Record<Stem, StoredStem>): Promise<Record<Stem, AudioBuffer> | null> {
+  const stored = stems ? STEMS.map((s) => stems[s]) : await Promise.all(STEMS.map((s) => loadStem(meta.id, s)));
+  if (stored.some((s) => !s)) return null;
+  const [vocals, instrumental] = await decodeStems(stored as StoredStem[], meta.sampleRate);
+  return { vocals, instrumental };
+}
+
+const channelsOf = (b: AudioBuffer) => Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c).slice());
+
 // ---------------------------------------------------------------- re-analysing the melody
 
 // A second worker, so re-analysing never waits on (or interrupts) a split.
 const analyser = new Worker('split-worker.js', { type: 'module' });
 const analysing = new Map<string, Sensitivity>();
 
-async function reanalyse(meta: SongMeta, sensitivity: Sensitivity, vocals?: Int16Array[]) {
-  const v = vocals ?? (await loadStem(meta.id, 'vocals'));
+async function reanalyse(meta: SongMeta, sensitivity: Sensitivity, vocals?: AudioBuffer) {
+  const v = vocals ?? (current?.id === meta.id ? buffers?.vocals : (await loadBuffers(meta))?.vocals);
   if (!v) return;
   analysing.set(meta.id, sensitivity);
   showAnalysing();
   // Copies, so the stems used for playback stay put.
-  const copy = v.map((c) => c.slice());
+  const copy = channelsOf(v);
   analyser.postMessage({ type: 'analyze', id: meta.id, vocals: copy, sampleRate: meta.sampleRate, sensitivity }, copy.map((c) => c.buffer));
 }
 
 analyser.onmessage = async (e) => {
+  if (e.data.type === 'encoded') return onEncoded(e.data);
   if (e.data.type === 'tempo') return onTempo(e.data);
   if (e.data.type === 'take') return onTake(e.data);
   const { id, melody, error } = e.data;
@@ -531,12 +545,72 @@ $<HTMLSelectElement>('sensitivity').onchange = (e) => {
 };
 
 
+// ---------------------------------------------------------------- compressing older songs
+
+// Songs added before stems were stored as MP3 hold 16-bit PCM, about 4× the
+// space. Convert them in the background, one stem at a time, on the analyser
+// worker. The song plays on meanwhile from what's already loaded.
+const encoding = new Map<string, { resolve: (s: Mp3Stem) => void; reject: (e: Error) => void }>();
+
+function encodeInWorker(key: string, channels: Int16Array[], sampleRate: number): Promise<Mp3Stem> {
+  return new Promise((resolve, reject) => {
+    encoding.set(key, { resolve, reject });
+    analyser.postMessage({ type: 'encode', key, channels, sampleRate }, channels.map((c) => c.buffer));
+  });
+}
+
+function onEncoded(m: { key: string; stem?: Mp3Stem; error?: string }) {
+  const job = encoding.get(m.key);
+  encoding.delete(m.key);
+  if (m.stem) job?.resolve(m.stem);
+  else job?.reject(new Error(m.error));
+}
+
+let shrinkBusy = false;
+const shrinkFailed = new Set<string>();
+
+async function shrinkOldSongs() {
+  if (shrinkBusy) return;
+  shrinkBusy = true;
+  try {
+    for (let done = 0; ; done++) {
+      const todo = songs.filter((s) => !s.codec && !shrinkFailed.has(s.id));
+      const meta = todo[0];
+      if (!meta) break;
+      shrinking = `${done + 1} of ${done + todo.length}`;
+      refreshStorage();
+      try {
+        const stems = {} as Record<Stem, Mp3Stem>;
+        for (const s of STEMS) {
+          const stored = await loadStem(meta.id, s);
+          if (!stored) throw new Error('audio missing');
+          stems[s] = isMp3(stored) ? stored : await encodeInWorker(`${meta.id}:${s}`, stored.channels, meta.sampleRate);
+        }
+        // Mark every copy of the song's details we hold, so a later save keeps it.
+        const bytes = stemBytes(stems.vocals) + stemBytes(stems.instrumental);
+        const live = [current, ...songs].filter((x): x is SongMeta => x?.id === meta.id);
+        if (!live.length) continue; // deleted meanwhile
+        for (const x of live) Object.assign(x, { codec: 'mp3', bytes });
+        await replaceStems(live[0], stems); // false if deleted meanwhile: nothing to do
+      } catch (e) {
+        console.warn(`Could not compress “${meta.title}”:`, e);
+        shrinkFailed.add(meta.id);
+      }
+      await refreshLibrary();
+    }
+  } finally {
+    shrinking = '';
+    shrinkBusy = false;
+    refreshStorage();
+  }
+}
+
 // ---------------------------------------------------------------- tempo
 
 const beat = () => (current?.tempo ? 60 / current.tempo.bpm : 0.5);
 
-function requestTempo(meta: SongMeta, inst: Int16Array[]) {
-  const copy = inst.map((c) => c.slice());
+function requestTempo(meta: SongMeta, inst: AudioBuffer) {
+  const copy = channelsOf(inst);
   analyser.postMessage({ type: 'tempo', id: meta.id, channels: copy, sampleRate: meta.sampleRate }, copy.map((c) => c.buffer));
 }
 
@@ -1065,13 +1139,13 @@ function closeSong() {
   $('placeholder').hidden = false;
 }
 
-function computePeaks(l: Int16Array, r: Int16Array) {
+function computePeaks(l: Float32Array, r: Float32Array) {
   const step = Math.round(RATE * 0.01);
   const out = new Float32Array(Math.ceil(l.length / step));
   for (let b = 0; b < out.length; b++) {
     let m = 0;
     for (let k = b * step, end = Math.min(l.length, k + step); k < end; k++) {
-      const a = Math.abs(l[k] + r[k]) / 0x10000;
+      const a = Math.abs(l[k] + r[k]) / 2;
       if (a > m) m = a;
     }
     out[b] = m;
@@ -1716,7 +1790,7 @@ document.addEventListener('keydown', (e) => {
 });
 addEventListener('resize', () => draw());
 
-refreshLibrary();
+refreshLibrary().then(shrinkOldSongs);
 
 // Dev server only: offer a reload when it has pulled and built a new version.
 (async () => {

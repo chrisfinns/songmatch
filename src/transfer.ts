@@ -7,24 +7,29 @@
 //   16  H bytes of JSON       { meta, stems, blobs }, typed arrays as { $blob: i }
 //   …   each blob, 8-byte aligned, at blobs[i].offset
 //
+// Version 2 stores each stem as it's kept in the library (src/stems.ts): MP3,
+// or 16-bit PCM for a song not yet converted. Version 1 held PCM channels only.
+//
 // Pure apart from Blob/File, so it's tested in Node.
 
 import { STEMS, type SongMeta, type Stem } from './store.ts';
+import { isMp3, stemBytes, type StoredStem } from './stems.ts';
 
 export const EXT = '.songmatch';
 const MAGIC = 'SONGMTCH';
-const VERSION = 1;
-const TYPES = { Int16Array, Float32Array } as const;
+const VERSION = 2;
+const TYPES = { Int16Array, Float32Array, Uint8Array } as const;
+type Typed = Int16Array | Float32Array | Uint8Array;
 type BlobType = keyof typeof TYPES;
 type BlobRef = { type: BlobType; offset: number; length: number };
 type Header = { meta: unknown; stems: Record<Stem, unknown[]>; blobs: BlobRef[] };
 
 const pad8 = (n: number) => (8 - (n % 8)) % 8;
 
-export function songFile(meta: SongMeta, stems: Record<Stem, Int16Array[]>): Blob {
-  const arrays: (Int16Array | Float32Array)[] = [];
+export function songFile(meta: SongMeta, stems: Record<Stem, StoredStem>): Blob {
+  const arrays: Typed[] = [];
   const replacer = (_k: string, v: unknown) => {
-    if (v instanceof Int16Array || v instanceof Float32Array) return { $blob: arrays.push(v) - 1 };
+    if (v instanceof Int16Array || v instanceof Float32Array || v instanceof Uint8Array) return { $blob: arrays.push(v) - 1 };
     if (ArrayBuffer.isView(v)) throw new Error(`can't store a ${v.constructor.name}`);
     return v;
   };
@@ -69,7 +74,7 @@ export async function isSongFile(file: Blob): Promise<boolean> {
 
 /** Reads a .songmatch file. Each array gets its own buffer, read straight from
  *  the file, so a big song never sits in memory twice. */
-export async function readSongFile(file: Blob): Promise<{ meta: SongMeta; stems: Record<Stem, Int16Array[]> }> {
+export async function readSongFile(file: Blob): Promise<{ meta: SongMeta; stems: Record<Stem, StoredStem> }> {
   if (!(await isSongFile(file))) throw new Error(`not a SongMatch song file (${EXT})`);
   const dv = new DataView(await file.slice(8, 16).arrayBuffer());
   const version = dv.getUint32(0, true);
@@ -96,16 +101,29 @@ export async function readSongFile(file: Blob): Promise<{ meta: SongMeta; stems:
   };
   const { meta, stems } = JSON.parse(JSON.stringify({ meta: header.meta, stems: header.stems }), revive) as {
     meta: SongMeta;
-    stems: Record<Stem, Int16Array[]>;
+    stems: Record<Stem, StoredStem>;
   };
+  // Version 1: a stem was its PCM channels.
+  for (const s of STEMS) if (Array.isArray(stems?.[s])) stems[s] = { channels: stems[s] as unknown as Int16Array[] };
   // Enough to know the app won't trip over it.
   const ok =
     meta && typeof meta.id === 'string' && typeof meta.title === 'string' && meta.duration > 0 && meta.sampleRate > 0 &&
-    meta.pitch instanceof Float32Array && Array.isArray(meta.notes) &&
-    STEMS.every((s) => Array.isArray(stems?.[s]) && stems[s].length > 0 && stems[s].every((c) => c instanceof Int16Array && c.length === stems[s][0].length));
+    meta.pitch instanceof Float32Array && Array.isArray(meta.notes) && STEMS.every((s) => stems?.[s] && validStem(stems[s]));
   if (!ok) throw new Error('the file is damaged or not a song');
-  meta.bytes = STEMS.reduce((a, s) => a + stems[s].reduce((b, c) => b + c.byteLength, 0), 0);
+  meta.bytes = STEMS.reduce((a, s) => a + stemBytes(stems[s]), 0);
+  if (STEMS.every((s) => isMp3(stems[s]))) meta.codec = 'mp3';
+  else delete meta.codec;
   return { meta, stems };
+}
+
+function validStem(s: any): boolean {
+  if ('mp3' in s) {
+    const m = s.mark;
+    return s.mp3 instanceof Uint8Array && s.mp3.length > 0 && Number.isInteger(s.length) && s.length > 0 &&
+      (m === null || (m && m.samples instanceof Int16Array && Number.isInteger(m.at) && m.at >= 0));
+  }
+  const c = s.channels;
+  return Array.isArray(c) && c.length > 0 && c.every((x: unknown) => x instanceof Int16Array && x.length === c[0].length);
 }
 
 /** A file name for the song: its title, minus characters file systems refuse. */

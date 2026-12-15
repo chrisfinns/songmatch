@@ -2,9 +2,10 @@
 // after that its stems and melody load from here.
 //
 //   songs:  SongMeta, keyed by id
-//   audio:  { channels: Int16Array[] }, keyed by `${id}:vocals` / `${id}:instrumental`
+//   audio:  StoredStem (src/stems.ts), keyed by `${id}:vocals` / `${id}:instrumental`
 
 import type { Note, Sensitivity } from './melody/analyze.ts';
+import type { StoredStem } from './stems.ts';
 import type { Tempo } from './melody/tempo.ts';
 import type { Phrase } from './practice/phrases.ts';
 
@@ -15,6 +16,8 @@ export type SongMeta = {
   duration: number; // seconds
   sampleRate: number;
   bytes: number; // stem audio stored
+  /** 'mp3' once both stems are stored as MP3; older songs hold 16-bit PCM. */
+  codec?: 'mp3';
   hop: number;
   pitch: Float32Array;
   strength?: Float32Array;
@@ -73,14 +76,30 @@ export async function listSongs(): Promise<SongMeta[]> {
   return songs.sort((a, b) => b.addedAt - a.addedAt);
 }
 
-export async function saveSong(meta: SongMeta, stems: Record<Stem, Int16Array[]>) {
+export async function saveSong(meta: SongMeta, stems: Record<Stem, StoredStem>) {
   // Ask the browser not to evict the library when space runs low.
   navigator.storage?.persist?.().catch(() => {});
   const d = await db();
   const tx = d.transaction(['songs', 'audio'], 'readwrite');
   tx.objectStore('songs').put(meta);
-  for (const s of STEMS) tx.objectStore('audio').put({ channels: stems[s] }, `${meta.id}:${s}`);
+  for (const s of STEMS) tx.objectStore('audio').put(stems[s], `${meta.id}:${s}`);
   await done(tx);
+}
+
+/** Swaps a song's stored stems (and details), unless it was deleted meanwhile.
+ *  False if it was. */
+export async function replaceStems(meta: SongMeta, stems: Record<Stem, StoredStem>): Promise<boolean> {
+  const d = await db();
+  const tx = d.transaction(['songs', 'audio'], 'readwrite');
+  let there = false;
+  const req = tx.objectStore('songs').getKey(meta.id);
+  req.onsuccess = () => {
+    if (!(there = req.result !== undefined)) return;
+    tx.objectStore('songs').put(meta);
+    for (const s of STEMS) tx.objectStore('audio').put(stems[s], `${meta.id}:${s}`);
+  };
+  await done(tx);
+  return there;
 }
 
 /** Rewrite a song's details (e.g. after re-analysing its melody); audio untouched. */
@@ -91,8 +110,8 @@ export async function updateSong(meta: SongMeta) {
   await done(tx);
 }
 
-export async function loadStem(id: string, stem: Stem): Promise<Int16Array[] | undefined> {
-  return (await get<{ channels: Int16Array[] }>('audio', `${id}:${stem}`))?.channels;
+export async function loadStem(id: string, stem: Stem): Promise<StoredStem | undefined> {
+  return get<StoredStem>('audio', `${id}:${stem}`);
 }
 
 export async function deleteSong(id: string) {

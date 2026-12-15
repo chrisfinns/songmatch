@@ -24,6 +24,9 @@ for (const f of readdirSync(ortDist)) {
   if (/^ort-wasm.*\.(wasm|mjs)$/.test(f)) cpSync(`${ortDist}/${f}`, `dist/ort/${f}`);
 }
 
+// The MP3 encoder the worker stores stems with (src/split/encode.ts).
+cpSync('node_modules/wasm-media-encoders/wasm/mp3.wasm', 'dist/mp3.wasm');
+
 // The time-stretcher for slowed-down playback, loaded only when it's used.
 writeStretch('dist/signalsmith-stretch.mjs');
 
