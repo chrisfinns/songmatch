@@ -326,8 +326,16 @@ async function preparePlayer() {
   return true;
 }
 document.addEventListener('keydown', (e) => {
+  // Space is always the transport key. Drop focus from whatever control was last clicked,
+  // otherwise the browser would activate that button/select/slider instead.
+  if (e.code === 'Space') {
+    e.preventDefault();
+    (document.activeElement as HTMLElement | null)?.blur();
+    if (!current) return;
+    if (practice.active) stopPractice(); else if (hearing) stopHearing(); else playing ? pause() : play();
+    return;
+  }
   if (!current || ['INPUT', 'SELECT'].includes((e.target as HTMLElement).tagName)) return;
-  if (e.code === 'Space') { e.preventDefault(); if (practice.active) stopPractice(); else if (hearing) stopHearing(); else playing ? pause() : play(); }
   if (e.key === 'l' || e.key === 'L') hearing ? stopHearing() : hearTake();
   if (e.key === 'o' || e.key === 'O') setLoop(!looping);
   if ((e.key === 'Delete' || e.key === 'Backspace') && !practice.active) deletePhrase();
