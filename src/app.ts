@@ -12,6 +12,7 @@ import {
   clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, updateSong, usage,
   type SongMeta, type Stem,
 } from './store.ts';
+import { setupPhone } from './phone.ts';
 import { isSongFile, readSongFile, songFile, songFileName } from './transfer.ts';
 
 const RATE = 44100;
@@ -22,6 +23,8 @@ const NOTE_NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A'
 const noteName = (m: number) => `${NOTE_NAMES[((m % 12) + 12) % 12]}${Math.floor(m / 12) - 1}`;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+// Phones get their own app-style layout of the same controls (src/phone.ts).
+const PHONE = setupPhone(() => closeSong());
 
 // Grading in force: the pitch/timing tolerances (a preset's, or your own),
 // the pass mark and how many passes in a row master a phrase. Remembered.
@@ -50,7 +53,7 @@ async function refreshLibrary() {
     li.onclick = () => {
       openSong(s); // shows the song view at once, then loads the audio
       // Phones stack the library above the song: bring the song into view.
-      if (matchMedia('(max-width: 760px)').matches) $('song').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (!PHONE && matchMedia('(max-width: 760px)').matches) $('song').scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
     li.querySelector<HTMLButtonElement>('.exp')!.onclick = (e) => { e.stopPropagation(); exportSong(s, e.currentTarget as HTMLButtonElement); };
     li.querySelector<HTMLButtonElement>('.del')!.onclick = async (e) => {
@@ -454,6 +457,7 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   document.querySelectorAll('#songs li').forEach((li, i) => li.classList.toggle('sel', songs[i]?.id === meta.id));
   $('placeholder').hidden = true;
   $('song').hidden = false;
+  document.documentElement.classList.add('song-open');
   $('title').textContent = meta.title;
   $<HTMLButtonElement>('play').disabled = true;
   buffers = null;
@@ -851,7 +855,7 @@ function click(when: number, accent: boolean) {
   o.stop(when + 0.08);
 }
 
-if (matchMedia('(pointer: coarse)').matches) {
+if (!PHONE && matchMedia('(pointer: coarse)').matches) {
   $('pstatus').textContent = 'Tap a phrase in the strip under the waveform, or press and hold on the piano roll and drag to make one, then press Practice. Use headphones: the mic shouldn’t hear the backing.';
 }
 const pstatus = (text: string, sing = false) => { $('pstatus').textContent = text; $('pstatus').className = sing ? 'sing' : ''; };
@@ -876,6 +880,7 @@ async function startPractice() {
   practice.active = true;
   applyMode();
   $('practiceBtn').textContent = 'Stop';
+  $('practiceBtn').classList.add('stop');
   rep();
   loop();
 }
@@ -894,6 +899,7 @@ function stopPractice() {
   stopSources();
   offset = practice.hold;
   $('practiceBtn').textContent = 'Practice';
+  $('practiceBtn').classList.remove('stop');
   $('meterWrap').hidden = true;
   if (!/Score|Can't/.test($('pstatus').textContent || '')) pstatus('Stopped.');
   draw();
@@ -1055,6 +1061,7 @@ function closeSong() {
   buffers = null;
   player.setBuffers(null);
   $('song').hidden = true;
+  document.documentElement.classList.remove('song-open');
   $('placeholder').hidden = false;
 }
 
