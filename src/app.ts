@@ -4,14 +4,15 @@ import { PitchDetector } from './melody/pitch.js';
 
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
 import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
-import { foldDist, gradeLine, LEVELS, type LineGrade, type Strictness } from './practice/grade.ts';
-import { detectPhrases, MASTERED, notesIn, record, status, type Phrase } from './practice/phrases.ts';
+import { foldDist, gradeLine, LEVELS, type Level, type LineGrade, type Strictness } from './practice/grade.ts';
+import { detectPhrases, MASTERED, notesIn, PASS, record, status as statusOf, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
 import { StemPlayer } from './playback/player.ts';
 import {
   clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, updateSong, usage,
   type SongMeta, type Stem,
 } from './store.ts';
+import { isSongFile, readSongFile, songFile, songFileName } from './transfer.ts';
 
 const RATE = 44100;
 const DEFAULT_SENSITIVITY: Sensitivity = 'sensitive';
@@ -21,6 +22,14 @@ const NOTE_NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A'
 const noteName = (m: number) => `${NOTE_NAMES[((m % 12) + 12) % 12]}${Math.floor(m / 12) - 1}`;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+// Grading in force: the pitch/timing tolerances (a preset's, or your own),
+// the pass mark and how many passes in a row master a phrase. Remembered.
+type Grading = Level & { pass: number; mastered: number };
+const GRADING_DEFAULT: Grading = { ...LEVELS.normal, pass: PASS, mastered: MASTERED };
+const grading: Grading = { ...GRADING_DEFAULT, ...JSON.parse(localStorage.getItem('songmatch-grading') || '{}') };
+delete (grading as any).label;
+const status = (p: Phrase) => statusOf(p, grading.mastered);
 const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const fmtMB = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
 
@@ -36,10 +45,11 @@ async function refreshLibrary() {
   for (const s of songs) {
     const li = document.createElement('li');
     li.className = current?.id === s.id ? 'sel' : '';
-    li.innerHTML = `<div class="t"><div class="name"></div><div class="sub">${fmtTime(s.duration)} · ${s.notes.length} notes · ${fmtMB(s.bytes)}</div></div><button title="Delete this song">×</button>`;
+    li.innerHTML = `<div class="t"><div class="name"></div><div class="sub">${fmtTime(s.duration)} · ${s.notes.length} notes · ${fmtMB(s.bytes)}</div></div><button class="exp" title="Export this song, to import it on another device">⤓</button><button class="del" title="Delete this song">×</button>`;
     li.querySelector('.name')!.textContent = s.title;
     li.onclick = () => openSong(s);
-    li.querySelector('button')!.onclick = async (e) => {
+    li.querySelector<HTMLButtonElement>('.exp')!.onclick = (e) => { e.stopPropagation(); exportSong(s, e.currentTarget as HTMLButtonElement); };
+    li.querySelector<HTMLButtonElement>('.del')!.onclick = async (e) => {
       e.stopPropagation();
       if (!confirm(`Delete “${s.title}”? You'd have to split it again to get it back.`)) return;
       if (current?.id === s.id) closeSong();
@@ -85,23 +95,40 @@ const addStatus = $('addStatus');
 const addBar = $<HTMLProgressElement>('addBar');
 let pending: { title: string; duration: number } | null = null;
 
+// iPhones and iPads haven't the memory to split: the browser kills the page
+// (it just reloads) while the model starts. A note left before splitting and
+// cleared after tells us, on the next load, that this happened.
+const SPLITTING = 'songmatch-splitting';
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const splitEnded = () => localStorage.removeItem(SPLITTING);
+
 const setAdd = (text: string, error = false) => {
   addStatus.textContent = text;
   addStatus.className = error ? 'error' : '';
 };
+const importFile = $<HTMLInputElement>('importFile');
 const busy = (on: boolean) => {
-  $<HTMLButtonElement>('addBtn').disabled = on;
-  addFile.disabled = on;
+  for (const id of ['addBtn', 'addFile', 'importBtn', 'importFile']) $<HTMLButtonElement>(id).disabled = on;
   addBar.hidden = !on;
 };
+
+if (isIOS) $('addHint').textContent = 'iPhone and iPad can’t split songs: they haven’t the memory. Split the song on a computer, export it with ⤓ in the library there, then import it here.';
+{
+  const crashed = JSON.parse(localStorage.getItem(SPLITTING) || 'null');
+  splitEnded();
+  if (crashed) setAdd(`The page reloaded while splitting “${crashed.title}”: the browser ran out of memory. Splitting needs about 3 GB. Split it on a computer, export it, and import it here.`, true);
+}
 
 addFile.onchange = async () => {
   const file = addFile.files?.[0];
   addFile.value = '';
   if (!file) return;
+  if (await isSongFile(file)) return importSongs([file]);
+  if (isIOS && !confirm('Splitting needs about 3 GB of memory, more than iPhone and iPad browsers allow, so the page will most likely reload. Split on a computer and import the song instead.\n\nTry anyway?')) return;
   busy(true);
   addBar.value = 0;
   try {
+    localStorage.setItem(SPLITTING, JSON.stringify({ title: file.name, at: Date.now() }));
     setAdd('Decoding…');
     const ctx = new OfflineAudioContext(2, 1, RATE); // decodes straight to 44.1 kHz
     const buf = await ctx.decodeAudioData(await file.arrayBuffer());
@@ -116,10 +143,59 @@ addFile.onchange = async () => {
       [left.buffer, right.buffer],
     );
   } catch (e: any) {
+    splitEnded();
     setAdd(`Could not read that file: ${e?.message || e}`, true);
     busy(false);
   }
 };
+
+// ---------------------------------------------------------------- moving songs between devices
+
+importFile.onchange = () => {
+  const files = [...(importFile.files ?? [])];
+  importFile.value = '';
+  if (files.length) importSongs(files);
+};
+
+async function importSongs(files: File[]) {
+  busy(true);
+  let last: SongMeta | null = null;
+  const failed: string[] = [];
+  for (const file of files) {
+    setAdd(`Importing “${file.name}”…`);
+    try {
+      const { meta, stems } = await readSongFile(file);
+      if (songs.some((s) => s.id === meta.id) && !confirm(`“${meta.title}” is already in your library. Replace it with the imported copy (and its practice progress)?`)) continue;
+      if (current?.id === meta.id) closeSong();
+      await saveSong(meta, stems);
+      await refreshLibrary();
+      last = meta;
+    } catch (e: any) {
+      failed.push(`“${file.name}”: ${e?.message || e}`);
+    }
+  }
+  busy(false);
+  if (failed.length) setAdd(`Could not import ${failed.join('; ')}.${failed.some((f) => f.includes('not a SongMatch')) ? ' To add an MP3, use Choose MP3 instead.' : ''}`, true);
+  else setAdd(last ? `Imported “${last.title}”.` : '');
+  if (last) openSong(last);
+}
+
+async function exportSong(meta: SongMeta, btn: HTMLButtonElement) {
+  btn.disabled = true;
+  try {
+    const [vocals, instrumental] = await Promise.all([loadStem(meta.id, 'vocals'), loadStem(meta.id, 'instrumental')]);
+    if (!vocals || !instrumental) throw new Error('its audio is missing');
+    const url = URL.createObjectURL(songFile(meta, { vocals, instrumental }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = songFileName(meta.title);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000); // Safari still needs it after click()
+  } catch (e: any) {
+    setAdd(`Could not export “${meta.title}”: ${e?.message || e}`, true);
+  }
+  btn.disabled = false;
+}
 
 worker.onmessage = async (e) => {
   const m = e.data;
@@ -133,6 +209,7 @@ worker.onmessage = async (e) => {
       }
     } else addBar.value = 0.95 + 0.05 * m.step;
   } else if (m.type === 'done') {
+    splitEnded();
     const id = crypto.randomUUID();
     const stems: Record<Stem, Int16Array[]> = { vocals: m.vocals, instrumental: m.instrumental };
     const meta: SongMeta = {
@@ -161,6 +238,7 @@ worker.onmessage = async (e) => {
     }
     busy(false);
   } else if (m.type === 'error') {
+    splitEnded();
     setAdd(`Split failed: ${m.text}`, true);
     busy(false);
   }
@@ -183,6 +261,14 @@ player.out.instrumental.connect(pans.instrumental).connect(gains.instrumental);
 gains.vocals.connect(master);
 gains.instrumental.connect(master);
 master.connect(actx.destination);
+
+// iPhone: Web Audio is "ambient" there by default, so the silent switch mutes
+// the song. Ask for playback instead, and play-and-record once the mic is open.
+function audioSession(record: boolean) {
+  const s = (navigator as any).audioSession;
+  const type = record ? 'play-and-record' : 'playback';
+  if (s && s.type !== type) try { s.type = type; } catch {}
+}
 
 // Fader levels, 0–1.5 (1 = as split), remembered between visits.
 type Levels = { vocals: number; instrumental: number; master: number };
@@ -236,6 +322,7 @@ function play() {
   if (!buffers || !current || !player.ready) return;
   if (practice.active) stopPractice();
   stopHearing();
+  audioSession(recorder.ready);
   actx.resume();
   if (offset >= current.duration - 0.05) offset = 0;
   loopRange = looping ? phraseLoop() : null;
@@ -581,7 +668,7 @@ function showPhrase() {
   const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
   $('phraseName').textContent = `Phrase ${ps.indexOf(p) + 1} of ${ps.length}`;
   $('phraseInfo').textContent = `${fmt(p.t0)}–${fmt(p.t1)} · ${n} notes · ` +
-    (st === 'mastered' ? 'mastered' : st === 'new' ? 'not tried yet' : `${p.streak}/${MASTERED} in a row`);
+    (st === 'mastered' ? 'mastered' : st === 'new' ? 'not tried yet' : `${p.streak}/${grading.mastered} in a row`);
 }
 
 async function savePhrase(p: Phrase) {
@@ -627,6 +714,57 @@ for (const k of SETTINGS) {
   };
 }
 
+// Grading settings panel. Picking a preset fills the pitch and timing
+// sliders; moving one of those makes it Custom. Pass mark and passes to
+// master stand on their own.
+const GRADING_UI: [keyof Grading, string, number, (v: number) => string][] = [
+  ['full', 'g-full', 100, (v) => `±${v}¢`],
+  ['zero', 'g-zero', 100, (v) => `±${v}¢`],
+  ['slack', 'g-slack', 1000, (v) => `±${(v / 1000).toFixed(2)} s`],
+  ['maxShift', 'g-shift', 1000, (v) => `±${(v / 1000).toFixed(2)} s`],
+  ['pass', 'g-pass', 100, (v) => `${v}%`],
+  ['mastered', 'g-master', 1, (v) => `${v} in a row`],
+];
+function showGrading(refresh = true) {
+  for (const [k, id, scale, fmt] of GRADING_UI) {
+    const v = Math.round(grading[k] * scale);
+    $<HTMLInputElement>(id).value = String(v);
+    $(`${id}-out`).textContent = fmt(v);
+  }
+  localStorage.setItem('songmatch-grading', JSON.stringify(grading));
+  if (refresh) { showPhrase(); draw(); }
+}
+function usePreset() {
+  const name = $<HTMLSelectElement>('strict').value as Strictness;
+  if (name in LEVELS) { const { full, zero, slack, maxShift } = LEVELS[name]; Object.assign(grading, { full, zero, slack, maxShift }); }
+}
+for (const [k, id, scale] of GRADING_UI) {
+  $<HTMLInputElement>(id).oninput = () => {
+    grading[k] = Number($<HTMLInputElement>(id).value) / scale;
+    // Full credit always ends before credit runs out.
+    if (k === 'full' && grading.zero < grading.full + 0.05) grading.zero = grading.full + 0.05;
+    if (k === 'zero' && grading.full > grading.zero - 0.05) grading.full = Math.max(0.05, grading.zero - 0.05);
+    if (k !== 'pass' && k !== 'mastered' && $<HTMLSelectElement>('strict').value !== 'custom') {
+      $<HTMLSelectElement>('strict').value = 'custom';
+      $('strict').dispatchEvent(new Event('change'));
+    }
+    showGrading();
+  };
+}
+$('strict').addEventListener('change', () => { usePreset(); showGrading(); });
+$('gradingBtn').onclick = () => {
+  const panel = $('gradingPanel');
+  panel.hidden = !panel.hidden;
+  $('gradingBtn').classList.toggle('on', !panel.hidden);
+};
+$('gradingReset').onclick = () => {
+  Object.assign(grading, GRADING_DEFAULT);
+  $<HTMLSelectElement>('strict').value = 'normal';
+  $('strict').dispatchEvent(new Event('change'));
+};
+usePreset();
+showGrading(false);
+
 // ---------------------------------------------------------------- practice loop
 //
 // One rep: [pre-roll + phrase, with the vocal] → count-in clicks →
@@ -647,7 +785,7 @@ const liveDet = new PitchDetector(actx.sampleRate, LIVE_SIZE, { minFreq: 65, max
 /** Distance in semitones from the melody's pitch line around song time t,
  *  ignoring octave (a low voice singing a high melody still matches); null =
  *  the singer is silent there. ±250 ms of slack, as in grading. */
-const level = () => LEVELS[$<HTMLSelectElement>('strict').value as Strictness] ?? LEVELS.normal;
+const level = (): Level => grading;
 function offTarget(t: number, midi: number): number | null {
   if (!current) return null;
   const { pitch, hop } = current;
@@ -720,6 +858,7 @@ async function startPractice() {
   if (!current || !buffers || !selectedPhrase()) return;
   pause();
   try {
+    audioSession(true);
     await actx.resume();
     await recorder.start();
   } catch (e: any) {
@@ -813,12 +952,12 @@ async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: 
   // Graded on the pitch line, not the note estimates. A take sung slowed down
   // covers song time at `rate` per second, so its frames are that much shorter.
   const hop = current.hop;
-  const grade = gradeLine(current.pitch, current.strength, hop, Math.floor(p.t0 / hop), Math.ceil(p.t1 / hop), m.pitch, m.hop * info.rate, info.start, $<HTMLSelectElement>('strict').value as Strictness);
+  const grade = gradeLine(current.pitch, current.strength, hop, Math.floor(p.t0 / hop), Math.ceil(p.t1 / hop), m.pitch, m.hop * info.rate, info.start, level());
   let peak = 0;
   for (const v of info.audio) peak = Math.max(peak, Math.abs(v));
   lastTake = { phraseId: p.id, start: info.start, rate: info.rate, hop: m.hop * info.rate, pitch: m.pitch, grade, audio: info.audio, gain: peak > 0 ? Math.min(10, 0.7 / peak) : 1 };
   $<HTMLButtonElement>('hearBtn').disabled = false;
-  const updated = record(p, grade.score);
+  const updated = record(p, grade.score, grading.pass);
   await savePhrase(updated);
   showResult(grade, updated, info.rate);
 
@@ -852,6 +991,7 @@ function hearTake(after?: () => void) {
   if (!lt || !buffers || !current) return;
   if (!after) { if (practice.active) stopPractice(); if (playing) pause(); }
   stopHearing();
+  audioSession(recorder.ready);
   actx.resume();
   stopSources();
   practice.segs = [];
@@ -890,7 +1030,7 @@ function showResult(g: LineGrade, p: Phrase, rate = 1) {
   const pct = Math.round(g.score * 100);
   const pass = p.attempts[p.attempts.length - 1].pass;
   const st = status(p);
-  pstatus(`Score ${pct}% on pitch · ` + (st === 'mastered' ? 'Mastered!' : pass ? `${p.streak}/${MASTERED} in a row` : 'again'));
+  pstatus(`Score ${pct}% on pitch · ` + (st === 'mastered' ? 'Mastered!' : pass ? `${p.streak}/${grading.mastered} in a row` : 'again'));
   const notes: string[] = [];
   if (!g.sungAny) notes.push("Didn't hear you: check the mic and its level.");
   else {

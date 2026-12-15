@@ -103,13 +103,15 @@ export type LineGrade = {
   sungAny: boolean;
 };
 
-export type Strictness = 'easy' | 'normal' | 'strict';
+export type Strictness = 'easy' | 'normal' | 'strict' | 'pro';
 /** full: semitones off that still earn full credit; zero: where credit runs
  *  out; slack: ± seconds per moment; maxShift: ± seconds for the whole take. */
-export const LEVELS: Record<Strictness, { label: string; full: number; zero: number; slack: number; maxShift: number }> = {
+export type Level = { full: number; zero: number; slack: number; maxShift: number };
+export const LEVELS: Record<Strictness, Level & { label: string }> = {
   easy: { label: 'Easy', full: 0.5, zero: 1.25, slack: 0.25, maxShift: 0.5 },
   normal: { label: 'Normal', full: 0.35, zero: 0.8, slack: 0.12, maxShift: 0.3 },
   strict: { label: 'Strict', full: 0.25, zero: 0.6, slack: 0.06, maxShift: 0.15 },
+  pro: { label: 'Pro', full: 0.15, zero: 0.4, slack: 0.04, maxShift: 0.08 },
 };
 
 /** Semitones between two pitches, ignoring octave (0–6). */
@@ -125,9 +127,9 @@ export function foldDist(a: number, b: number): number {
  */
 export function gradeLine(
   target: Float32Array, strength: Float32Array | undefined, hop: number, i0: number, i1: number,
-  sung: Float32Array, sungHop: number, sungStart: number, level: Strictness = 'normal',
+  sung: Float32Array, sungHop: number, sungStart: number, level: Strictness | Level = 'normal',
 ): LineGrade {
-  const L = LEVELS[level];
+  const L = typeof level === 'string' ? LEVELS[level] : level;
   const credit = (d: number) => (d <= L.full ? 1 : d >= L.zero ? 0 : 1 - (d - L.full) / (L.zero - L.full));
   const LINE_SLACK = L.slack, MAX_SHIFT = L.maxShift;
   const pts: { t: number; m: number }[] = [];

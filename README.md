@@ -37,6 +37,21 @@ which multi-threaded WASM needs. `vercel.json` sets the same headers in producti
   from `model/manifest.json`. To re-split after changing the model:
   `split -n 2 -d -a 1 htdemucs.onnx model/htdemucs.onnx.part` and update the manifest.
 
+## Phones: split on a computer, practise anywhere
+
+Splitting doesn't fit in a phone browser. Measured in Chromium, starting the model
+peaks around 1.2–1.3 GB and splitting around 3 GB; iOS Safari kills the tab well
+before that, and the page just reloads. So:
+
+- **Export** a song with ⤓ in the library: one `.songmatch` file with both stems,
+  the melody, the beat grid and your practice progress (about 64 MB for 3 minutes).
+- **Import song…** on the other device (AirDrop it to Files, or use iCloud Drive).
+  Importing a song that's already there asks before replacing it. A `.songmatch`
+  picked with **Choose MP3…** is imported too.
+- On iPhone and iPad, **Choose MP3…** warns before splitting. If a split ever
+  reloads the page, the next load says so instead of starting over silently.
+- The file format is in `src/transfer.ts`.
+
 ## How the melody is found
 
 `src/melody/`: the vocal is low-passed and decimated to 14.7 kHz, YIN (from pitchmatch)

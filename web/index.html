@@ -36,6 +36,8 @@
   #songs .sub { color:var(--dim); font-size:12px; }
   #songs button { padding:2px 8px; border:none; background:none; color:var(--dim); font-size:16px; }
   #songs button:hover { color:var(--bad); }
+  #songs button.exp:hover { color:var(--accent); }
+  .addrow { display:flex; flex-wrap:wrap; gap:8px; }
   .empty { color:var(--dim); font-size:13px; }
   .stats { font-size:13px; color:var(--dim); display:grid; gap:4px; margin-bottom:12px; }
   .stats b { color:var(--text); font-weight:500; }
@@ -51,7 +53,7 @@
   .seg button.on { background:#2b313a; color:var(--text); }
   canvas { display:block; width:100%; border-radius:8px; background:#15181c; border:1px solid var(--line); }
   #overview { height:64px; cursor:pointer; margin-bottom:10px; }
-  #roll { height:clamp(320px, 58vh, 620px); cursor:pointer; }
+  #roll { height:clamp(320px, 58vh, 620px); cursor:pointer; touch-action:pan-y; } /* sideways drags make phrases, not scroll */
   .rollbar { display:flex; align-items:center; gap:8px; margin:0 0 8px; color:var(--dim); font-size:13px; }
   .rollbar button { padding:3px 11px; font-size:15px; line-height:1.2; }
   .rollbar .sep { width:14px; }
@@ -78,6 +80,14 @@
   #presult .chip { padding:2px 8px; border-radius:6px; font-size:12px; font-weight:600; }
   #presult .chip.hit { background:#1f3a29; color:#9be7b5; } #presult .chip.miss { background:#3a1f22; color:#ff9a9a; }
   #presult .note { color:var(--dim); font-size:13px; width:100%; }
+  .grading { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:8px 22px; margin-top:10px; padding:10px 12px; background:#1b1f25; border:1px solid var(--line); border-radius:8px; color:var(--dim); font-size:13px; }
+  .grading[hidden] { display:none; }
+  .grading label { display:flex; align-items:center; gap:8px; }
+  .grading input { flex:1; min-width:90px; accent-color:var(--accent); }
+  .grading output { min-width:48px; font-variant-numeric:tabular-nums; color:var(--text); }
+  .grading button { justify-self:start; padding:2px 9px; }
+  .grading .ghint { grid-column:1 / -1; font-size:12px; }
+  #gradingBtn.on { background:#2d4a39; border-color:#5fd38d; color:#c9f5d9; }
   .speed { color:var(--dim); font-size:13px; display:flex; align-items:center; gap:6px; }
   .speed select { font:inherit; background:#252a31; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
   #speedNote { color:var(--accent); }
@@ -100,7 +110,12 @@
   <aside>
     <div class="card">
       <h2>Add a song</h2>
-      <span class="file"><button class="primary" id="addBtn">Choose MP3…</button><input type="file" id="addFile" accept="audio/*,.mp3,.wav,.m4a,.flac"></span>
+      <div class="addrow">
+        <span class="file"><button class="primary" id="addBtn">Choose MP3…</button><input type="file" id="addFile" accept="audio/*,.mp3,.wav,.m4a,.flac"></span>
+        <!-- No accept filter: iPhones grey out file types they don't know. -->
+        <span class="file"><button id="importBtn" title="Add a song exported from SongMatch on another device or browser">Import song…</button><input type="file" id="importFile" multiple></span>
+      </div>
+      <div class="hint" id="addHint">To practise on a phone: split the song on a computer, export it with ⤓ in the library, then import it on the phone.</div>
       <div id="addStatus"></div>
       <progress id="addBar" value="0" max="1" hidden></progress>
     </div>
@@ -188,10 +203,23 @@
             <option value="easy">Easy (±50¢, ±0.25 s)</option>
             <option value="normal">Normal (±35¢, ±0.12 s)</option>
             <option value="strict">Strict (±25¢, ±0.06 s)</option>
+            <option value="pro">Pro (±15¢, ±0.04 s)</option>
+            <option value="custom">Custom</option>
           </select></label>
+          <button id="gradingBtn" title="Fine-tune how strict grading is">⚙ Grading settings</button>
           <label><input type="checkbox" id="autoNext"> Next phrase once mastered</label>
           <button id="delPhrase" disabled title="Delete this phrase (Delete)">Delete phrase</button>
           <button id="redetect" title="Find the phrases again from the melody">Re-detect phrases</button>
+        </div>
+        <div class="grading" id="gradingPanel" hidden>
+          <label title="Off by this much or less: full credit">In tune within <input type="range" id="g-full" min="5" max="60" step="1"><output id="g-full-out"></output></label>
+          <label title="Off by this much or more: no credit. Between the two, partial credit.">No credit past <input type="range" id="g-zero" min="10" max="150" step="1"><output id="g-zero-out"></output></label>
+          <label title="How far each moment may be ahead of or behind the melody">Timing slack <input type="range" id="g-slack" min="0" max="300" step="5"><output id="g-slack-out"></output></label>
+          <label title="How late or early the whole take may be and still be lined up">Whole take late/early <input type="range" id="g-shift" min="0" max="500" step="10"><output id="g-shift-out"></output></label>
+          <label title="Score needed for a take to count as a pass">Pass mark <input type="range" id="g-pass" min="50" max="100" step="1"><output id="g-pass-out"></output></label>
+          <label title="Passes in a row before a phrase is mastered">To master <input type="range" id="g-master" min="1" max="10" step="1"><output id="g-master-out"></output></label>
+          <button id="gradingReset" title="Back to Normal, 80% pass mark, 3 in a row">Reset</button>
+          <div class="ghint">Moving a pitch or timing slider switches to Custom. Pass mark and passes to master apply to every preset.</div>
         </div>
         <div class="prow small">
           <button id="hearBtn" disabled title="Play your last take back (L)">▶ Hear last take</button>
