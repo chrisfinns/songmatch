@@ -36,6 +36,8 @@
   #songs .sub { color:var(--dim); font-size:12px; }
   #songs button { padding:2px 8px; border:none; background:none; color:var(--dim); font-size:16px; }
   #songs button:hover { color:var(--bad); }
+  #songs button.exp:hover { color:var(--accent); }
+  .addrow { display:flex; flex-wrap:wrap; gap:8px; }
   .empty { color:var(--dim); font-size:13px; }
   .stats { font-size:13px; color:var(--dim); display:grid; gap:4px; margin-bottom:12px; }
   .stats b { color:var(--text); font-weight:500; }
@@ -51,7 +53,7 @@
   .seg button.on { background:#2b313a; color:var(--text); }
   canvas { display:block; width:100%; border-radius:8px; background:#15181c; border:1px solid var(--line); }
   #overview { height:64px; cursor:pointer; margin-bottom:10px; }
-  #roll { height:clamp(320px, 58vh, 620px); cursor:pointer; }
+  #roll { height:clamp(320px, 58vh, 620px); cursor:pointer; touch-action:pan-y; } /* sideways drags make phrases, not scroll */
   .rollbar { display:flex; align-items:center; gap:8px; margin:0 0 8px; color:var(--dim); font-size:13px; }
   .rollbar button { padding:3px 11px; font-size:15px; line-height:1.2; }
   .rollbar .sep { width:14px; }
@@ -108,7 +110,12 @@
   <aside>
     <div class="card">
       <h2>Add a song</h2>
-      <span class="file"><button class="primary" id="addBtn">Choose MP3…</button><input type="file" id="addFile" accept="audio/*,.mp3,.wav,.m4a,.flac"></span>
+      <div class="addrow">
+        <span class="file"><button class="primary" id="addBtn">Choose MP3…</button><input type="file" id="addFile" accept="audio/*,.mp3,.wav,.m4a,.flac"></span>
+        <!-- No accept filter: iPhones grey out file types they don't know. -->
+        <span class="file"><button id="importBtn" title="Add a song exported from SongMatch on another device or browser">Import song…</button><input type="file" id="importFile" multiple></span>
+      </div>
+      <div class="hint" id="addHint">To practise on a phone: split the song on a computer, export it with ⤓ in the library, then import it on the phone.</div>
       <div id="addStatus"></div>
       <progress id="addBar" value="0" max="1" hidden></progress>
     </div>

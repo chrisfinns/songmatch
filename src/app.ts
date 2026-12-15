@@ -12,6 +12,7 @@ import {
   clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, updateSong, usage,
   type SongMeta, type Stem,
 } from './store.ts';
+import { isSongFile, readSongFile, songFile, songFileName } from './transfer.ts';
 
 const RATE = 44100;
 const DEFAULT_SENSITIVITY: Sensitivity = 'sensitive';
@@ -44,10 +45,11 @@ async function refreshLibrary() {
   for (const s of songs) {
     const li = document.createElement('li');
     li.className = current?.id === s.id ? 'sel' : '';
-    li.innerHTML = `<div class="t"><div class="name"></div><div class="sub">${fmtTime(s.duration)} · ${s.notes.length} notes · ${fmtMB(s.bytes)}</div></div><button title="Delete this song">×</button>`;
+    li.innerHTML = `<div class="t"><div class="name"></div><div class="sub">${fmtTime(s.duration)} · ${s.notes.length} notes · ${fmtMB(s.bytes)}</div></div><button class="exp" title="Export this song, to import it on another device">⤓</button><button class="del" title="Delete this song">×</button>`;
     li.querySelector('.name')!.textContent = s.title;
     li.onclick = () => openSong(s);
-    li.querySelector('button')!.onclick = async (e) => {
+    li.querySelector<HTMLButtonElement>('.exp')!.onclick = (e) => { e.stopPropagation(); exportSong(s, e.currentTarget as HTMLButtonElement); };
+    li.querySelector<HTMLButtonElement>('.del')!.onclick = async (e) => {
       e.stopPropagation();
       if (!confirm(`Delete “${s.title}”? You'd have to split it again to get it back.`)) return;
       if (current?.id === s.id) closeSong();
@@ -93,23 +95,40 @@ const addStatus = $('addStatus');
 const addBar = $<HTMLProgressElement>('addBar');
 let pending: { title: string; duration: number } | null = null;
 
+// iPhones and iPads haven't the memory to split: the browser kills the page
+// (it just reloads) while the model starts. A note left before splitting and
+// cleared after tells us, on the next load, that this happened.
+const SPLITTING = 'songmatch-splitting';
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const splitEnded = () => localStorage.removeItem(SPLITTING);
+
 const setAdd = (text: string, error = false) => {
   addStatus.textContent = text;
   addStatus.className = error ? 'error' : '';
 };
+const importFile = $<HTMLInputElement>('importFile');
 const busy = (on: boolean) => {
-  $<HTMLButtonElement>('addBtn').disabled = on;
-  addFile.disabled = on;
+  for (const id of ['addBtn', 'addFile', 'importBtn', 'importFile']) $<HTMLButtonElement>(id).disabled = on;
   addBar.hidden = !on;
 };
+
+if (isIOS) $('addHint').textContent = 'iPhone and iPad can’t split songs: they haven’t the memory. Split the song on a computer, export it with ⤓ in the library there, then import it here.';
+{
+  const crashed = JSON.parse(localStorage.getItem(SPLITTING) || 'null');
+  splitEnded();
+  if (crashed) setAdd(`The page reloaded while splitting “${crashed.title}”: the browser ran out of memory. Splitting needs about 3 GB. Split it on a computer, export it, and import it here.`, true);
+}
 
 addFile.onchange = async () => {
   const file = addFile.files?.[0];
   addFile.value = '';
   if (!file) return;
+  if (await isSongFile(file)) return importSongs([file]);
+  if (isIOS && !confirm('Splitting needs about 3 GB of memory, more than iPhone and iPad browsers allow, so the page will most likely reload. Split on a computer and import the song instead.\n\nTry anyway?')) return;
   busy(true);
   addBar.value = 0;
   try {
+    localStorage.setItem(SPLITTING, JSON.stringify({ title: file.name, at: Date.now() }));
     setAdd('Decoding…');
     const ctx = new OfflineAudioContext(2, 1, RATE); // decodes straight to 44.1 kHz
     const buf = await ctx.decodeAudioData(await file.arrayBuffer());
@@ -124,10 +143,59 @@ addFile.onchange = async () => {
       [left.buffer, right.buffer],
     );
   } catch (e: any) {
+    splitEnded();
     setAdd(`Could not read that file: ${e?.message || e}`, true);
     busy(false);
   }
 };
+
+// ---------------------------------------------------------------- moving songs between devices
+
+importFile.onchange = () => {
+  const files = [...(importFile.files ?? [])];
+  importFile.value = '';
+  if (files.length) importSongs(files);
+};
+
+async function importSongs(files: File[]) {
+  busy(true);
+  let last: SongMeta | null = null;
+  const failed: string[] = [];
+  for (const file of files) {
+    setAdd(`Importing “${file.name}”…`);
+    try {
+      const { meta, stems } = await readSongFile(file);
+      if (songs.some((s) => s.id === meta.id) && !confirm(`“${meta.title}” is already in your library. Replace it with the imported copy (and its practice progress)?`)) continue;
+      if (current?.id === meta.id) closeSong();
+      await saveSong(meta, stems);
+      await refreshLibrary();
+      last = meta;
+    } catch (e: any) {
+      failed.push(`“${file.name}”: ${e?.message || e}`);
+    }
+  }
+  busy(false);
+  if (failed.length) setAdd(`Could not import ${failed.join('; ')}.${failed.some((f) => f.includes('not a SongMatch')) ? ' To add an MP3, use Choose MP3 instead.' : ''}`, true);
+  else setAdd(last ? `Imported “${last.title}”.` : '');
+  if (last) openSong(last);
+}
+
+async function exportSong(meta: SongMeta, btn: HTMLButtonElement) {
+  btn.disabled = true;
+  try {
+    const [vocals, instrumental] = await Promise.all([loadStem(meta.id, 'vocals'), loadStem(meta.id, 'instrumental')]);
+    if (!vocals || !instrumental) throw new Error('its audio is missing');
+    const url = URL.createObjectURL(songFile(meta, { vocals, instrumental }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = songFileName(meta.title);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000); // Safari still needs it after click()
+  } catch (e: any) {
+    setAdd(`Could not export “${meta.title}”: ${e?.message || e}`, true);
+  }
+  btn.disabled = false;
+}
 
 worker.onmessage = async (e) => {
   const m = e.data;
@@ -141,6 +209,7 @@ worker.onmessage = async (e) => {
       }
     } else addBar.value = 0.95 + 0.05 * m.step;
   } else if (m.type === 'done') {
+    splitEnded();
     const id = crypto.randomUUID();
     const stems: Record<Stem, Int16Array[]> = { vocals: m.vocals, instrumental: m.instrumental };
     const meta: SongMeta = {
@@ -169,6 +238,7 @@ worker.onmessage = async (e) => {
     }
     busy(false);
   } else if (m.type === 'error') {
+    splitEnded();
     setAdd(`Split failed: ${m.text}`, true);
     busy(false);
   }
@@ -191,6 +261,14 @@ player.out.instrumental.connect(pans.instrumental).connect(gains.instrumental);
 gains.vocals.connect(master);
 gains.instrumental.connect(master);
 master.connect(actx.destination);
+
+// iPhone: Web Audio is "ambient" there by default, so the silent switch mutes
+// the song. Ask for playback instead, and play-and-record once the mic is open.
+function audioSession(record: boolean) {
+  const s = (navigator as any).audioSession;
+  const type = record ? 'play-and-record' : 'playback';
+  if (s && s.type !== type) try { s.type = type; } catch {}
+}
 
 // Fader levels, 0–1.5 (1 = as split), remembered between visits.
 type Levels = { vocals: number; instrumental: number; master: number };
@@ -244,6 +322,7 @@ function play() {
   if (!buffers || !current || !player.ready) return;
   if (practice.active) stopPractice();
   stopHearing();
+  audioSession(recorder.ready);
   actx.resume();
   if (offset >= current.duration - 0.05) offset = 0;
   loopRange = looping ? phraseLoop() : null;
@@ -779,6 +858,7 @@ async function startPractice() {
   if (!current || !buffers || !selectedPhrase()) return;
   pause();
   try {
+    audioSession(true);
     await actx.resume();
     await recorder.start();
   } catch (e: any) {
@@ -911,6 +991,7 @@ function hearTake(after?: () => void) {
   if (!lt || !buffers || !current) return;
   if (!after) { if (practice.active) stopPractice(); if (playing) pause(); }
   stopHearing();
+  audioSession(recorder.ready);
   actx.resume();
   stopSources();
   practice.segs = [];
