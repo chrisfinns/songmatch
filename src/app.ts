@@ -4,8 +4,8 @@ import { PitchDetector } from './melody/pitch.js';
 
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
 import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
-import { foldDist, gradeLine, LEVELS, type LineGrade, type Strictness } from './practice/grade.ts';
-import { detectPhrases, MASTERED, notesIn, record, status, type Phrase } from './practice/phrases.ts';
+import { foldDist, gradeLine, LEVELS, type Level, type LineGrade, type Strictness } from './practice/grade.ts';
+import { detectPhrases, MASTERED, notesIn, PASS, record, status as statusOf, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
 import { StemPlayer } from './playback/player.ts';
 import {
@@ -21,6 +21,14 @@ const NOTE_NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A'
 const noteName = (m: number) => `${NOTE_NAMES[((m % 12) + 12) % 12]}${Math.floor(m / 12) - 1}`;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+// Grading in force: the pitch/timing tolerances (a preset's, or your own),
+// the pass mark and how many passes in a row master a phrase. Remembered.
+type Grading = Level & { pass: number; mastered: number };
+const GRADING_DEFAULT: Grading = { ...LEVELS.normal, pass: PASS, mastered: MASTERED };
+const grading: Grading = { ...GRADING_DEFAULT, ...JSON.parse(localStorage.getItem('songmatch-grading') || '{}') };
+delete (grading as any).label;
+const status = (p: Phrase) => statusOf(p, grading.mastered);
 const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const fmtMB = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
 
@@ -581,7 +589,7 @@ function showPhrase() {
   const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
   $('phraseName').textContent = `Phrase ${ps.indexOf(p) + 1} of ${ps.length}`;
   $('phraseInfo').textContent = `${fmt(p.t0)}–${fmt(p.t1)} · ${n} notes · ` +
-    (st === 'mastered' ? 'mastered' : st === 'new' ? 'not tried yet' : `${p.streak}/${MASTERED} in a row`);
+    (st === 'mastered' ? 'mastered' : st === 'new' ? 'not tried yet' : `${p.streak}/${grading.mastered} in a row`);
 }
 
 async function savePhrase(p: Phrase) {
@@ -627,6 +635,57 @@ for (const k of SETTINGS) {
   };
 }
 
+// Grading settings panel. Picking a preset fills the pitch and timing
+// sliders; moving one of those makes it Custom. Pass mark and passes to
+// master stand on their own.
+const GRADING_UI: [keyof Grading, string, number, (v: number) => string][] = [
+  ['full', 'g-full', 100, (v) => `±${v}¢`],
+  ['zero', 'g-zero', 100, (v) => `±${v}¢`],
+  ['slack', 'g-slack', 1000, (v) => `±${(v / 1000).toFixed(2)} s`],
+  ['maxShift', 'g-shift', 1000, (v) => `±${(v / 1000).toFixed(2)} s`],
+  ['pass', 'g-pass', 100, (v) => `${v}%`],
+  ['mastered', 'g-master', 1, (v) => `${v} in a row`],
+];
+function showGrading(refresh = true) {
+  for (const [k, id, scale, fmt] of GRADING_UI) {
+    const v = Math.round(grading[k] * scale);
+    $<HTMLInputElement>(id).value = String(v);
+    $(`${id}-out`).textContent = fmt(v);
+  }
+  localStorage.setItem('songmatch-grading', JSON.stringify(grading));
+  if (refresh) { showPhrase(); draw(); }
+}
+function usePreset() {
+  const name = $<HTMLSelectElement>('strict').value as Strictness;
+  if (name in LEVELS) { const { full, zero, slack, maxShift } = LEVELS[name]; Object.assign(grading, { full, zero, slack, maxShift }); }
+}
+for (const [k, id, scale] of GRADING_UI) {
+  $<HTMLInputElement>(id).oninput = () => {
+    grading[k] = Number($<HTMLInputElement>(id).value) / scale;
+    // Full credit always ends before credit runs out.
+    if (k === 'full' && grading.zero < grading.full + 0.05) grading.zero = grading.full + 0.05;
+    if (k === 'zero' && grading.full > grading.zero - 0.05) grading.full = Math.max(0.05, grading.zero - 0.05);
+    if (k !== 'pass' && k !== 'mastered' && $<HTMLSelectElement>('strict').value !== 'custom') {
+      $<HTMLSelectElement>('strict').value = 'custom';
+      $('strict').dispatchEvent(new Event('change'));
+    }
+    showGrading();
+  };
+}
+$('strict').addEventListener('change', () => { usePreset(); showGrading(); });
+$('gradingBtn').onclick = () => {
+  const panel = $('gradingPanel');
+  panel.hidden = !panel.hidden;
+  $('gradingBtn').classList.toggle('on', !panel.hidden);
+};
+$('gradingReset').onclick = () => {
+  Object.assign(grading, GRADING_DEFAULT);
+  $<HTMLSelectElement>('strict').value = 'normal';
+  $('strict').dispatchEvent(new Event('change'));
+};
+usePreset();
+showGrading(false);
+
 // ---------------------------------------------------------------- practice loop
 //
 // One rep: [pre-roll + phrase, with the vocal] → count-in clicks →
@@ -647,7 +706,7 @@ const liveDet = new PitchDetector(actx.sampleRate, LIVE_SIZE, { minFreq: 65, max
 /** Distance in semitones from the melody's pitch line around song time t,
  *  ignoring octave (a low voice singing a high melody still matches); null =
  *  the singer is silent there. ±250 ms of slack, as in grading. */
-const level = () => LEVELS[$<HTMLSelectElement>('strict').value as Strictness] ?? LEVELS.normal;
+const level = (): Level => grading;
 function offTarget(t: number, midi: number): number | null {
   if (!current) return null;
   const { pitch, hop } = current;
@@ -813,12 +872,12 @@ async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: 
   // Graded on the pitch line, not the note estimates. A take sung slowed down
   // covers song time at `rate` per second, so its frames are that much shorter.
   const hop = current.hop;
-  const grade = gradeLine(current.pitch, current.strength, hop, Math.floor(p.t0 / hop), Math.ceil(p.t1 / hop), m.pitch, m.hop * info.rate, info.start, $<HTMLSelectElement>('strict').value as Strictness);
+  const grade = gradeLine(current.pitch, current.strength, hop, Math.floor(p.t0 / hop), Math.ceil(p.t1 / hop), m.pitch, m.hop * info.rate, info.start, level());
   let peak = 0;
   for (const v of info.audio) peak = Math.max(peak, Math.abs(v));
   lastTake = { phraseId: p.id, start: info.start, rate: info.rate, hop: m.hop * info.rate, pitch: m.pitch, grade, audio: info.audio, gain: peak > 0 ? Math.min(10, 0.7 / peak) : 1 };
   $<HTMLButtonElement>('hearBtn').disabled = false;
-  const updated = record(p, grade.score);
+  const updated = record(p, grade.score, grading.pass);
   await savePhrase(updated);
   showResult(grade, updated, info.rate);
 
@@ -890,7 +949,7 @@ function showResult(g: LineGrade, p: Phrase, rate = 1) {
   const pct = Math.round(g.score * 100);
   const pass = p.attempts[p.attempts.length - 1].pass;
   const st = status(p);
-  pstatus(`Score ${pct}% on pitch · ` + (st === 'mastered' ? 'Mastered!' : pass ? `${p.streak}/${MASTERED} in a row` : 'again'));
+  pstatus(`Score ${pct}% on pitch · ` + (st === 'mastered' ? 'Mastered!' : pass ? `${p.streak}/${grading.mastered} in a row` : 'again'));
   const notes: string[] = [];
   if (!g.sungAny) notes.push("Didn't hear you: check the mic and its level.");
   else {

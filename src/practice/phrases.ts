@@ -15,7 +15,7 @@ export type Phrase = {
 export const PASS = 0.8; // share of the phrase's notes to hit
 export const MASTERED = 3; // passes in a row
 export type Status = 'new' | 'practice' | 'mastered';
-export const status = (p: Phrase): Status => (p.streak >= MASTERED ? 'mastered' : p.attempts.length ? 'practice' : 'new');
+export const status = (p: Phrase, mastered = MASTERED): Status => (p.streak >= mastered ? 'mastered' : p.attempts.length ? 'practice' : 'new');
 
 /**
  * Group notes into phrases at rests of at least `rest` seconds. Phrases
@@ -72,8 +72,8 @@ export function detectPhrases(
 export const notesIn = (notes: Note[], p: { t0: number; t1: number }) =>
   notes.filter((n) => n.t0 >= p.t0 - 0.05 && n.t0 < p.t1);
 
-export function record(p: Phrase, score: number): Phrase {
-  const pass = score >= PASS;
+export function record(p: Phrase, score: number, passMark = PASS): Phrase {
+  const pass = score >= passMark;
   return {
     ...p,
     streak: pass ? p.streak + 1 : 0,

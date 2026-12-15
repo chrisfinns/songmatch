@@ -105,3 +105,18 @@ test('gradeLine: weak frames (phrase tails) count less', async () => {
   const g = gradeLine(target, strength, 0.01, 0, 200, sung, 0.01, 0);
   assert.ok(g.score > 0.9, `${g.score}`);
 });
+
+test('custom grading: tighter tolerance, pass mark and mastery count', async () => {
+  const { gradeLine } = await import('../src/practice/grade.ts');
+  const target = new Float32Array(100).fill(60);
+  const flat20 = target.map((m) => m - 0.2);
+  const loose = gradeLine(target, undefined, 0.01, 0, 100, flat20, 0.01, 0, 'normal').score;
+  const tight = gradeLine(target, undefined, 0.01, 0, 100, flat20, 0.01, 0, { full: 0.1, zero: 0.3, slack: 0.04, maxShift: 0.08 }).score;
+  assert.ok(loose > 0.99 && tight < 0.6, `${loose} ${tight}`);
+  let p = detectPhrases([N(60, 0, 2)], null)[0];
+  p = record(p, 0.85, 0.9);
+  assert.equal(p.attempts[0].pass, false);
+  p = record(p, 0.95, 0.9); p = record(p, 0.95, 0.9); p = record(p, 0.95, 0.9);
+  assert.equal(status(p), 'mastered');
+  assert.equal(status(p, 5), 'practice');
+});
