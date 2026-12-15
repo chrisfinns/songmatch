@@ -897,6 +897,10 @@ function stopPractice() {
   pans.vocals.pan.value = 0;
   applyMode();
   stopSources();
+  // Close the mic: while it's open, iPhone plays everything in call mode
+  // (quiet, or out of the earpiece), even after practice.
+  recorder.stop();
+  audioSession(false);
   offset = practice.hold;
   $('practiceBtn').textContent = 'Practice';
   $('practiceBtn').classList.remove('stop');

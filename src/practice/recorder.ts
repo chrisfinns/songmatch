@@ -6,6 +6,7 @@ export class Recorder {
   private chunks: { frame: number; data: Float32Array }[] = [];
   private node?: AudioWorkletNode;
   private stream?: MediaStream;
+  private workletAdded = false;
   recording = false;
   inputLatency = 0;
 
@@ -21,7 +22,7 @@ export class Recorder {
     });
     const s = this.stream.getAudioTracks()[0].getSettings() as MediaTrackSettings & { latency?: number };
     this.inputLatency = typeof s.latency === 'number' ? s.latency : 0.01;
-    await this.ctx.audioWorklet.addModule('capture-worklet.js');
+    if (!this.workletAdded) { await this.ctx.audioWorklet.addModule('capture-worklet.js'); this.workletAdded = true; }
     const src = this.ctx.createMediaStreamSource(this.stream);
     this.node = new AudioWorkletNode(this.ctx, 'songmatch-capture', { numberOfInputs: 1, numberOfOutputs: 0 });
     this.node.port.onmessage = (e) => { if (this.recording) this.chunks.push(e.data); };
@@ -70,8 +71,11 @@ export class Recorder {
     return m;
   }
 
+  /** Closes the mic. On iPhone an open mic puts all audio in call mode (quiet,
+   *  or out of the earpiece), so it's closed whenever practice stops. */
   stop() {
     this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = undefined;
     this.node?.disconnect();
     this.node = undefined;
     this.recording = false;
