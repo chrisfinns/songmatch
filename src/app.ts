@@ -47,7 +47,11 @@ async function refreshLibrary() {
     li.className = current?.id === s.id ? 'sel' : '';
     li.innerHTML = `<div class="t"><div class="name"></div><div class="sub">${fmtTime(s.duration)} · ${s.notes.length} notes · ${fmtMB(s.bytes)}</div></div><button class="exp" title="Export this song, to import it on another device">⤓</button><button class="del" title="Delete this song">×</button>`;
     li.querySelector('.name')!.textContent = s.title;
-    li.onclick = () => openSong(s);
+    li.onclick = () => {
+      openSong(s); // shows the song view at once, then loads the audio
+      // Phones stack the library above the song: bring the song into view.
+      if (matchMedia('(max-width: 760px)').matches) $('song').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
     li.querySelector<HTMLButtonElement>('.exp')!.onclick = (e) => { e.stopPropagation(); exportSong(s, e.currentTarget as HTMLButtonElement); };
     li.querySelector<HTMLButtonElement>('.del')!.onclick = async (e) => {
       e.stopPropagation();
@@ -847,6 +851,9 @@ function click(when: number, accent: boolean) {
   o.stop(when + 0.08);
 }
 
+if (matchMedia('(pointer: coarse)').matches) {
+  $('pstatus').textContent = 'Tap a phrase in the strip under the waveform, or press and hold on the piano roll and drag to make one, then press Practice. Use headphones: the mic shouldn’t hear the backing.';
+}
 const pstatus = (text: string, sing = false) => { $('pstatus').textContent = text; $('pstatus').className = sing ? 'sing' : ''; };
 const later = (ctxTime: number, fn: () => void) => {
   practice.timers.push(window.setTimeout(fn, Math.max(0, (ctxTime - actx.currentTime) * 1000)));
@@ -1393,27 +1400,76 @@ function loop() {
   if (playing || practice.active || hearing) requestAnimationFrame(loop);
 }
 
-overview.onclick = (e) => {
-  if (!current) return;
+// Click or drag along the waveform to move the playhead (playback pauses while
+// dragging and picks up on release). A touch only seeks once it moves sideways
+// or lifts, so scrolling the page past the waveform doesn't move the song.
+let ovDrag: { id: number; x0: number; live: boolean; resume: boolean } | null = null;
+const ovTime = (clientX: number) => {
   const r = overview.getBoundingClientRect();
-  seek(((e.clientX - r.left) / r.width) * current.duration);
+  return Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * current!.duration;
 };
-// Click the roll to jump; drag across it to make a phrase from that stretch
-// (snapped to beats; hold Alt for no snapping).
+const ovLive = (d: NonNullable<typeof ovDrag>) => {
+  d.live = true;
+  stopCoast();
+  stopHearing();
+  if (playing) { pause(); d.resume = true; }
+};
+overview.addEventListener('pointerdown', (e) => {
+  if (!current || e.button !== 0 || practice.active) return;
+  ovDrag = { id: e.pointerId, x0: e.clientX, live: false, resume: false };
+  overview.setPointerCapture(e.pointerId);
+  if (e.pointerType !== 'touch') { ovLive(ovDrag); offset = ovTime(e.clientX); draw(); }
+});
+overview.addEventListener('pointermove', (e) => {
+  const d = ovDrag;
+  if (!d || e.pointerId !== d.id) return;
+  if (!d.live) { if (Math.abs(e.clientX - d.x0) < SLOP) return; ovLive(d); }
+  offset = ovTime(e.clientX);
+  draw();
+});
+overview.addEventListener('pointerup', (e) => {
+  const d = ovDrag;
+  if (!d || e.pointerId !== d.id) return;
+  ovDrag = null;
+  if (!d.live) ovLive(d);
+  offset = ovTime(e.clientX);
+  if (d.resume) play();
+  else draw();
+});
+overview.addEventListener('pointercancel', () => {
+  const d = ovDrag;
+  ovDrag = null;
+  if (d?.resume) play();
+});
+
+// The piano roll. Click or tap to jump.
+//   Mouse / pen: drag across it to make a phrase (snapped to beats; Alt: no snap).
+//   Touch: swipe sideways to move through the song (flick to coast); press and
+//   hold, then drag, to make a phrase; pinch to zoom. Up-and-down swipes are
+//   left to the page (touch-action: pan-y), so it still scrolls.
+const SLOP = 8; // px a touch may wander before it counts as a move
+const HOLD_MS = 380; // press this long without moving to start a phrase
 let rollDrag: { a: number; b: number; x0: number; moved: boolean; viewStart: number } | null = null;
-let skipClick = false;
+let skipClickUntil = 0;
+const secPerPx = () => windowSec / Math.max(1, roll.clientWidth - GUTTER);
+const clampTime = (t: number) => Math.max(0, Math.min(current?.duration ?? 0, t));
 const rollTime = (clientX: number, viewStart: number) => {
   const r = roll.getBoundingClientRect();
-  return viewStart + (Math.max(GUTTER, clientX - r.left) - GUTTER) / ((r.width - GUTTER) / windowSec);
+  return viewStart + (Math.max(GUTTER, clientX - r.left) - GUTTER) * secPerPx();
 };
+
 roll.addEventListener('pointerdown', (e) => {
-  if (!current || e.button !== 0 || e.clientX - roll.getBoundingClientRect().left < GUTTER) return;
+  if (!current) return;
+  stopCoast();
+  if (e.pointerType === 'touch') return touchDown(e);
+  if (e.button !== 0 || e.clientX - roll.getBoundingClientRect().left < GUTTER) return;
   const viewStart = rollStart(now());
   const t = rollTime(e.clientX, viewStart);
   rollDrag = { a: t, b: t, x0: e.clientX, moved: false, viewStart };
   roll.setPointerCapture(e.pointerId);
 });
 roll.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'touch') return touchMove(e);
   if (!rollDrag) return;
   if (!rollDrag.moved && Math.abs(e.clientX - rollDrag.x0) > 6) {
     rollDrag.moved = true;
@@ -1425,20 +1481,160 @@ roll.addEventListener('pointermove', (e) => {
   if (rollDrag.moved) { rollDrag.b = rollTime(e.clientX, rollDrag.viewStart); draw(); }
 });
 roll.addEventListener('pointerup', (e) => {
+  if (e.pointerType === 'touch') return touchUp(e, false);
   const d = rollDrag;
   rollDrag = null;
   if (!d || !d.moved) return;
-  skipClick = true;
+  skipClickUntil = performance.now() + 400;
   makePhrase(Math.min(d.a, d.b), Math.max(d.a, d.b), !e.altKey);
 });
+roll.addEventListener('pointercancel', (e) => {
+  if (e.pointerType === 'touch') return touchUp(e, true);
+  rollDrag = null;
+  draw();
+});
 roll.onclick = (e) => {
-  if (skipClick) { skipClick = false; return; }
+  if (performance.now() < skipClickUntil) return;
   if (!current) return;
   const r = roll.getBoundingClientRect();
   const x = e.clientX - r.left;
   if (x < GUTTER) return;
-  seek(rollStart(now()) + (x - GUTTER) / ((r.width - GUTTER) / windowSec));
+  seek(rollStart(now()) + (x - GUTTER) * secPerPx());
 };
+
+// Touch gestures on the roll.
+const touches = new Map<number, { x: number; y: number }>();
+let touchMode: 'pending' | 'scrub' | 'phrase' | 'pinch' | null = null;
+let holdTimer: number | undefined;
+let resumeAfter = false; // a touch gesture paused playback: play again when it ends
+const swipe = { x0: 0, y0: 0, off0: 0, vx: 0, lastX: 0, lastT: 0 };
+let pinchDist = 0; // finger spread at the last zoom step
+const spread = () => { const [a, b] = [...touches.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+const pauseForGesture = () => {
+  stopHearing();
+  if (playing) { pause(); resumeAfter = true; }
+};
+
+function touchDown(e: PointerEvent) {
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  clearTimeout(holdTimer);
+  if (touches.size === 2) {
+    // Second finger: pinch to zoom. Whatever the first finger started is dropped.
+    if (touchMode === 'phrase') rollDrag = null;
+    touchMode = 'pinch';
+    pinchDist = spread();
+    draw();
+    return;
+  }
+  if (touches.size > 2) return;
+  touchMode = 'pending';
+  Object.assign(swipe, { x0: e.clientX, y0: e.clientY, off0: now(), vx: 0, lastX: e.clientX, lastT: performance.now() });
+  holdTimer = setTimeout(() => {
+    if (touchMode !== 'pending' || !current || practice.active) return;
+    touchMode = 'phrase';
+    resumeAfter = false;
+    if (playing) pause();
+    stopHearing();
+    const viewStart = rollStart(now());
+    const t = rollTime(swipe.x0, viewStart);
+    rollDrag = { a: t, b: t, x0: swipe.x0, moved: true, viewStart };
+    navigator.vibrate?.(12);
+    draw();
+  }, HOLD_MS);
+}
+
+function touchMove(e: PointerEvent) {
+  const p = touches.get(e.pointerId);
+  if (!p) return;
+  p.x = e.clientX;
+  p.y = e.clientY;
+  if (touchMode === 'pinch') {
+    if (touches.size < 2) return;
+    const d = spread();
+    if (d > pinchDist * 1.3) { zoom(-1); pinchDist = d; } // fingers apart: zoom in
+    else if (d < pinchDist / 1.3) { zoom(1); pinchDist = d; }
+    return;
+  }
+  if (touchMode === 'pending') {
+    const dx = e.clientX - swipe.x0, dy = e.clientY - swipe.y0;
+    if (Math.hypot(dx, dy) < SLOP) return;
+    clearTimeout(holdTimer);
+    // Mostly up or down: the page scrolls (a pointercancel follows).
+    if (Math.abs(dx) < Math.abs(dy) || !current || practice.active) { touchMode = null; return; }
+    touchMode = 'scrub';
+    pauseForGesture();
+    swipe.off0 = offset;
+  }
+  if (touchMode === 'scrub') {
+    // The song follows the finger, like scrolling a page sideways.
+    offset = clampTime(swipe.off0 - (e.clientX - swipe.x0) * secPerPx());
+    const t = performance.now(), dt = t - swipe.lastT;
+    if (dt > 0) swipe.vx = 0.7 * ((e.clientX - swipe.lastX) / dt) + 0.3 * swipe.vx;
+    swipe.lastX = e.clientX;
+    swipe.lastT = t;
+    draw();
+  } else if (touchMode === 'phrase' && rollDrag) {
+    rollDrag.b = rollTime(e.clientX, rollDrag.viewStart);
+    draw();
+  }
+}
+
+function touchUp(e: PointerEvent, cancelled: boolean) {
+  if (!touches.delete(e.pointerId)) return;
+  clearTimeout(holdTimer);
+  if (touchMode === 'pinch') {
+    // Stay in pinch until every finger is up, so the last one doesn't scrub.
+    if (touches.size === 0) { touchMode = null; skipClickUntil = performance.now() + 400; endGesture(); }
+    return;
+  }
+  const mode = touchMode;
+  touchMode = null;
+  if (mode === 'phrase') {
+    const d = rollDrag;
+    rollDrag = null;
+    skipClickUntil = performance.now() + 400;
+    if (d && !cancelled) makePhrase(Math.min(d.a, d.b), Math.max(d.a, d.b), true);
+    else draw();
+    return;
+  }
+  if (mode === 'scrub') {
+    skipClickUntil = performance.now() + 400;
+    // Flick: coast on, slowing down. A finger that stopped before lifting doesn't.
+    const v = !cancelled && performance.now() - swipe.lastT < 80 ? swipe.vx : 0;
+    if (Math.abs(v) > 0.25) return coast(v);
+  }
+  endGesture(); // a tap seeks in the click that follows; playback resumes there
+}
+
+function endGesture() {
+  if (resumeAfter && current && !playing && !practice.active) play();
+  resumeAfter = false;
+}
+
+let coastRaf = 0;
+function coast(v: number) { // v in px/ms, the finger's speed as it let go
+  let last = performance.now();
+  const step = (t: number) => {
+    const dt = Math.min(50, t - last);
+    last = t;
+    v *= Math.pow(0.95, dt / 16);
+    offset = clampTime(offset - v * dt * secPerPx());
+    draw();
+    if (Math.abs(v) > 0.02 && offset > 0 && offset < (current?.duration ?? 0)) coastRaf = requestAnimationFrame(step);
+    else { coastRaf = 0; endGesture(); }
+  };
+  coastRaf = requestAnimationFrame(step);
+}
+// A new touch catches the coasting song where it is (playback still resumes when that touch ends).
+function stopCoast() {
+  if (coastRaf) { cancelAnimationFrame(coastRaf); coastRaf = 0; }
+}
+
+// Once a touch is scrubbing, making a phrase or pinching, the page must not scroll
+// or zoom under it; a long press must not open the callout menu.
+roll.addEventListener('touchmove', (e) => { if (touchMode && touchMode !== 'pending') e.preventDefault(); }, { passive: false });
+roll.addEventListener('contextmenu', (e) => e.preventDefault());
+roll.addEventListener('gesturestart', (e) => e.preventDefault()); // Safari's own pinch
 
 async function makePhrase(a: number, b: number, snap: boolean) {
   if (!current) return;
