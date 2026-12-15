@@ -77,10 +77,24 @@ export class StemPlayer {
       this.latency = await node.latency();
       this.stretch = node;
     }
+    // The stretcher reads samples at the context's rate, unlike a buffer source,
+    // so a 44.1 kHz stem in a 48 kHz context would play fast and sharp.
+    const [voc, inst] = await Promise.all([this.atCtxRate(b.vocals), this.atCtxRate(b.instrumental)]);
     const chans = (a: AudioBuffer) => [a.getChannelData(0), a.getChannelData(Math.min(1, a.numberOfChannels - 1))];
     await this.stretch.dropBuffers();
-    await this.stretch.addBuffers([...chans(b.vocals), ...chans(b.instrumental)]);
+    await this.stretch.addBuffers([...chans(voc), ...chans(inst)]);
     this.loaded = b;
+  }
+
+  private async atCtxRate(a: AudioBuffer): Promise<AudioBuffer> {
+    const rate = this.ctx.sampleRate;
+    if (a.sampleRate === rate) return a;
+    const off = new OfflineAudioContext(a.numberOfChannels, Math.ceil(a.duration * rate), rate);
+    const src = off.createBufferSource();
+    src.buffer = a;
+    src.connect(off.destination);
+    src.start();
+    return off.startRendering();
   }
 
   /** Plays song time [from, from + dur) from ctx time `when`, each stem at its
