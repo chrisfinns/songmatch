@@ -1341,12 +1341,30 @@ function zoom(dir: number) {
 $('zoomIn').onclick = () => zoom(-1);
 $('zoomOut').onclick = () => zoom(1);
 // Trackpad pinch arrives as ctrl+wheel; ⌘/ctrl+scroll works with a mouse.
+// A sideways two-finger swipe (or shift+wheel) scrubs the transport; vertical
+// scrolling is left to the page. While playing, playback pauses during the swipe
+// and picks up from the new spot once it settles.
 let wheelAcc = 0;
+let scrubResume = false;
+let scrubTimer: number | undefined;
 roll.addEventListener('wheel', (e) => {
-  if (!(e.ctrlKey || e.metaKey)) return;
-  e.preventDefault();
-  wheelAcc += e.deltaY;
-  if (Math.abs(wheelAcc) > 40) { zoom(Math.sign(wheelAcc)); wheelAcc = 0; }
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    wheelAcc += e.deltaY;
+    if (Math.abs(wheelAcc) > 40) { zoom(Math.sign(wheelAcc)); wheelAcc = 0; }
+    return;
+  }
+  const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX;
+  if (!dx || Math.abs(dx) < Math.abs(e.shiftKey ? 0 : e.deltaY)) return;
+  e.preventDefault(); // also keeps the swipe from navigating back/forward
+  if (!current || practice.active) return;
+  stopHearing();
+  if (playing) { pause(); scrubResume = true; }
+  const px = e.deltaMode === 1 ? dx * 16 : e.deltaMode === 2 ? dx * roll.clientWidth : dx;
+  offset = Math.max(0, Math.min(current.duration, offset + px * (windowSec / Math.max(1, roll.clientWidth - GUTTER))));
+  draw();
+  clearTimeout(scrubTimer);
+  if (scrubResume) scrubTimer = setTimeout(() => { scrubResume = false; if (current && !playing && !practice.active) play(); }, 200);
 }, { passive: false });
 document.addEventListener('keydown', (e) => {
   if (!current || (e.target as HTMLElement).tagName === 'INPUT') return;
