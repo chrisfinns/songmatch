@@ -5,7 +5,7 @@ import { PitchDetector } from './melody/pitch.js';
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
 import { MIN_NOTE, moveEdge, moveNote, noteAt, removeNote, setPitch, splitAt } from './melody/edit.ts';
 import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
-import { foldDist, gradeLine, LEVELS, SLIDE_DEFAULT, type Level, type LineGrade, type Strictness } from './practice/grade.ts';
+import { foldDist, gradeLine, LEVELS, SLIDE_DEFAULT, slideMask, type Level, type LineGrade, type Strictness } from './practice/grade.ts';
 import { detectPhrases, MASTERED, notesIn, PASS, record, status as statusOf, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
 import { Piano, type PianoSound } from './playback/piano.ts';
@@ -839,9 +839,18 @@ function offTarget(t: number, midi: number): number | null {
   }
   return best;
 }
+// Where the melody slides between notes (not graded), cached per song and setting.
+let slidesFor: [Float32Array, number] | null = null;
+let slides = new Uint8Array(0);
+function inSlide(t: number): boolean {
+  const { pitch, hop } = current!;
+  const s = grading.slide ?? SLIDE_DEFAULT;
+  if (!slidesFor || slidesFor[0] !== pitch || slidesFor[1] !== s) { slides = slideMask(pitch, hop, 0, pitch.length, s); slidesFor = [pitch, s]; }
+  return !!slides[Math.round(t / hop)];
+}
 function matchColour(t: number, midi: number) {
   const d = offTarget(t, midi);
-  if (d === null) return 'rgba(220,225,235,0.8)';
+  if (d === null || inSlide(t)) return 'rgba(220,225,235,0.8)';
   const L = level();
   return d <= L.full ? '#57f0a0' : d < L.zero ? '#ffc94d' : '#ff6464';
 }
