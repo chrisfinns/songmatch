@@ -3,7 +3,7 @@ import { PitchDetector } from './melody/pitch.js';
 // the waveform / piano-roll views.
 
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
-import { MIN_NOTE, moveEdge, noteAt, removeNote, setPitch, splitAt } from './melody/edit.ts';
+import { MIN_NOTE, moveEdge, moveNote, noteAt, removeNote, setPitch, splitAt } from './melody/edit.ts';
 import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
 import { foldDist, gradeLine, LEVELS, type Level, type LineGrade, type Strictness } from './practice/grade.ts';
 import { detectPhrases, MASTERED, notesIn, PASS, record, status as statusOf, type Phrase } from './practice/phrases.ts';
@@ -1352,6 +1352,17 @@ function drawRoll(t: number) {
     g.stroke();
     g.setLineDash([]);
     if (wd > 26 && rowH >= 10) labels.push([(n.glide ? '~' : '') + noteName(m), x + 4, Y(m)]);
+    // Handles on the ends of the picked note and the one under the mouse; the one in use is bright.
+    const hov = hoverNote?.i === i ? hoverNote.part : noteDrag?.i === i ? noteDrag.part : null;
+    if (sel || hov) {
+      const gh = Math.max(8, rowH * 0.62);
+      for (const [edge, ex] of [['t0', x], ['t1', x + wd]] as const) {
+        g.fillStyle = hov === edge ? '#fff' : 'rgba(255,255,255,0.6)';
+        g.beginPath();
+        g.roundRect(ex - 2, Y(m) - gh / 2, 4, gh, 2);
+        g.fill();
+      }
+    }
   });
 
   // The melody's pitch line: a smoothed ribbon whose width and opacity follow
@@ -1695,16 +1706,23 @@ roll.addEventListener('gesturestart', (e) => e.preventDefault()); // Safari's ow
 // ---------------------------------------------------------------- editing notes
 
 // The note estimates can be fixed by hand; the pitch line they came from can't.
-// Click or tap a note to hear it and pick it. Drag its middle up or down to
-// change its pitch, or an end sideways to move it. Double-click to split it
-// where you clicked; Split cuts it at the playhead (or in the middle). On a
-// touch screen only the picked note drags, so swipes still move the song.
+// Click or tap a note to hear it and pick it. Drag it by the middle to move it:
+// up or down by semitones, sideways in time (each way only once you've moved
+// clearly that way, so a pitch change doesn't nudge the timing). Drag an end,
+// shown by its handle, to make it shorter or longer; where two notes meet (a
+// split) the meeting point slides. Double-click to split where you clicked;
+// Split cuts at the playhead (or in the middle). On a touch screen only the
+// picked note drags, so swipes still move the song.
 // ↑/↓, S, Delete, Esc; Ctrl/⌘+Z undoes.
 type NotePart = 'body' | 't0' | 't1';
 let selNote = -1; // index into current.notes, -1 for none
 let noteBarOpen = false;
 let noteHistory: Note[][] = []; // for undo, newest last
-let noteDrag: { id: number; i: number; part: NotePart; x0: number; y0: number; midi: number; rowH: number; touch: boolean; moved: boolean; before: Note[] } | null = null;
+let noteDrag: {
+  id: number; i: number; part: NotePart; x0: number; y0: number; midi: number; edgeT: number; rowH: number;
+  touch: boolean; moved: boolean; sideways: boolean; before: Note[];
+} | null = null;
+let hoverNote: { i: number; part: NotePart } | null = null; // under the mouse: its handles show
 const noteBar = $('notebar');
 
 /** The note under the pointer and which part of it, or null. Matches drawRoll. */
@@ -1717,17 +1735,22 @@ function noteHit(e: MouseEvent, touch: boolean): { i: number; part: NotePart; t:
   const pxs = 1 / secPerPx();
   const t = rollStart(now()) + (x - GUTTER) / pxs;
   const midi = view.lo - 0.5 + (h - y) / rowH;
-  const i = noteAt(current.notes, t, midi, (touch ? 12 : 3) / pxs, Math.max(0.5, (touch ? 16 : 6) / rowH));
+  // The ends can be grabbed a little outside the note, and reach a third of the way in (at most 12 px; 18 by touch).
+  const i = noteAt(current.notes, t, midi, (touch ? 14 : 8) / pxs, Math.max(0.5, (touch ? 16 : 6) / rowH));
   if (i < 0) return null;
   const n = current.notes[i];
-  const edge = Math.min(touch ? 14 : 6, ((n.t1 - n.t0) * pxs) / 3) / pxs; // s
+  const edge = Math.min(touch ? 18 : 12, ((n.t1 - n.t0) * pxs) / 3) / pxs; // s
   return { i, part: t < n.t0 + edge ? 't0' : t > n.t1 - edge ? 't1' : 'body', t };
 }
 
+/** Mouse over the roll: a hand over a note's middle, a resize arrow over its ends, and its handles drawn. */
 function hoverCursor(e: PointerEvent) {
   const hit = e.pointerType === 'mouse' ? noteHit(e, false) : null;
-  roll.style.cursor = !hit ? '' : hit.part === 'body' ? 'ns-resize' : 'ew-resize';
+  roll.style.cursor = !hit ? '' : hit.part === 'body' ? 'grab' : 'ew-resize';
+  const h = hit && { i: hit.i, part: hit.part };
+  if (h?.i !== hoverNote?.i || h?.part !== hoverNote?.part) { hoverNote = h; draw(); }
 }
+roll.addEventListener('pointerleave', () => { if (hoverNote && !noteDrag) { hoverNote = null; draw(); } });
 
 /** Plays a note on the piano, the key held for the note's length: at least 3 s so it rings out, at most 6 s. */
 function playNote(n: Note) {
@@ -1834,9 +1857,11 @@ function startNoteDrag(e: PointerEvent, hit: { i: number; part: NotePart }) {
   const n = current!.notes[hit.i];
   noteDrag = {
     id: e.pointerId, i: hit.i, part: hit.part, x0: e.clientX, y0: e.clientY, midi: Math.round(n.midi),
-    rowH: roll.clientHeight / (view.hi - view.lo + 1), touch: e.pointerType === 'touch', moved: false, before: current!.notes,
+    edgeT: hit.part === 't0' ? n.t0 : n.t1, rowH: roll.clientHeight / (view.hi - view.lo + 1),
+    touch: e.pointerType === 'touch', moved: false, sideways: false, before: current!.notes,
   };
   roll.setPointerCapture(e.pointerId);
+  roll.style.cursor = hit.part === 'body' ? 'grabbing' : 'ew-resize';
   selectNote(hit.i);
   if (hit.part === 'body') playNote(n);
 }
@@ -1846,14 +1871,20 @@ function moveNoteDrag(e: PointerEvent) {
   if (!current) return;
   if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < (d.touch ? SLOP : 3)) return;
   d.moved = true;
+  const dt = (e.clientX - d.x0) * secPerPx();
   if (d.part === 'body') {
+    // Pitch follows once you're half a row away; time once you've gone clearly sideways.
     const m = d.midi + Math.round((d.y0 - e.clientY) / d.rowH);
+    if (Math.abs(e.clientX - d.x0) > (d.touch ? 16 : 10)) d.sideways = true;
     const shown = Math.round(current.notes[d.i].midi);
-    // Back on its own row: the note as it was (a slide stays a slide).
-    current.notes = m === d.midi ? d.before : setPitch(d.before, d.i, m);
+    // Back on its own row: the pitch as it was (a slide stays a slide).
+    let next = m === d.midi ? d.before : setPitch(d.before, d.i, m);
+    if (d.sideways) next = moveNote(next, d.i, dt, current.duration);
+    current.notes = next;
     if (m !== shown) playNote(current.notes[d.i]);
   } else {
-    current.notes = moveEdge(d.before, d.i, d.part, rollTime(e.clientX, rollStart(now())), current.duration);
+    // The end keeps the distance it had from the pointer, so it doesn't jump to it.
+    current.notes = moveEdge(d.before, d.i, d.part, d.edgeT + dt, current.duration);
   }
   showNote();
   draw();
@@ -1862,6 +1893,7 @@ function moveNoteDrag(e: PointerEvent) {
 function endNoteDrag(cancelled: boolean) {
   const d = noteDrag!;
   noteDrag = null;
+  roll.style.cursor = d.touch ? '' : d.part === 'body' ? 'grab' : 'ew-resize';
   skipClickUntil = performance.now() + 400; // the press already picked and played it
   if (!current) return;
   if (cancelled || current.notes === d.before) { current.notes = d.before; showNote(); draw(); return; }
