@@ -255,7 +255,7 @@ worker.onmessage = async (e) => {
 
 // ---------------------------------------------------------------- playback
 
-type Mode = 'mix' | Stem;
+type Mode = 'mix' | Stem | 'piano'; // piano: the roll's notes on the piano, no stems
 const actx = new AudioContext();
 let buffers: Record<Stem, AudioBuffer> | null = null;
 const player = new StemPlayer(actx);
@@ -314,17 +314,68 @@ const now = () => {
 function applyMode() {
   const set = (g: GainNode, v: number) => g.gain.setTargetAtTime(v, actx.currentTime, 0.015); // no clicks
   const perSeg = practice.active || hearing;
-  set(gains.vocals, perSeg ? 1 : mode === 'instrumental' ? 0 : levels.vocals);
-  set(gains.instrumental, perSeg ? 1 : mode === 'vocals' ? 0 : levels.instrumental);
+  set(gains.vocals, perSeg ? 1 : mode === 'instrumental' || mode === 'piano' ? 0 : levels.vocals);
+  set(gains.instrumental, perSeg ? 1 : mode === 'vocals' || mode === 'piano' ? 0 : levels.instrumental);
   set(master, levels.master);
   localStorage.setItem('songmatch-levels', JSON.stringify(levels));
   document.querySelectorAll<HTMLButtonElement>('#mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  syncNotes();
+}
+
+// Piano mode: the stems play on, silent, as the clock, and the roll's notes are
+// scheduled on the piano a little ahead of it, each held for its length (at the
+// speed). Edits show up from the next note scheduled. Only for playback and
+// Loop; practice and hearing a take use the stems as set.
+const NOTES_AHEAD = 1.5; // s of ctx time; generous, as a background tab's timers slow down
+let notesTimer = 0;
+let notesUpTo = 0; // song time scheduled to, counted on past a loop's end
+
+/** Song time heard at ctx time t, counted on past a loop's end (no output delay: it's for scheduling). */
+const songAt = (t: number) => offset + (t - startedAt) * player.speed;
+const ctxAt = (u: number) => startedAt + (u - offset) / player.speed;
+const inLoop = (u: number) => (loopRange && u >= loopRange.b ? loopRange.a + ((u - loopRange.a) % (loopRange.b - loopRange.a)) : u);
+
+function stopNotes() {
+  clearInterval(notesTimer);
+  notesTimer = 0;
+  piano.stopScheduled();
+}
+
+/** Starts or stops the notes to match the mode; `restart` after playback (re)starts. */
+function syncNotes(restart = false) {
+  const on = playing && mode === 'piano' && !practice.active && !hearing;
+  if (!restart && on === !!notesTimer) return;
+  stopNotes();
+  if (!on) return;
+  notesUpTo = Math.max(offset, songAt(actx.currentTime + 0.03));
+  scheduleNotes(true);
+  notesTimer = window.setInterval(() => scheduleNotes(false), 200);
+}
+
+/** Schedules the notes starting before NOTES_AHEAD from now; `first`: also the rest of one already under way. */
+function scheduleNotes(first: boolean) {
+  if (!current) return;
+  const stop = loopRange ? loopRange.b : current.duration;
+  const until = Math.min(loopRange ? Infinity : stop, songAt(actx.currentTime + NOTES_AHEAD));
+  for (let u = notesUpTo; u < until; first = false) {
+    const w = inLoop(u); // where u is in the song
+    const next = Math.min(until, u + (stop - w)); // a loop wraps at its end
+    if (next <= u) break;
+    const w1 = w + (next - u);
+    for (const n of current.notes) {
+      if (!(n.t0 >= w && n.t0 < w1) && !(first && n.t0 < w && n.t1 > w + 0.05)) continue;
+      const a = Math.max(n.t0, w), b = Math.min(n.t1, stop);
+      if (b > a) piano.schedule(n.midi, ctxAt(u + (a - w)), (b - a) / player.speed);
+    }
+    u = notesUpTo = next;
+  }
 }
 
 // Sources outside the player: your take, when you hear it back.
 const sources: AudioBufferSourceNode[] = [];
 function stopSources() {
   player.stop();
+  stopNotes();
   for (const s of sources.splice(0)) try { s.stop(); } catch {}
 }
 
@@ -345,6 +396,7 @@ function play() {
   });
   startedAt = when;
   playing = true;
+  syncNotes(true);
   $('play').textContent = 'Pause';
   loop();
 }

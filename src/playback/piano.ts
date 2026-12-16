@@ -4,8 +4,10 @@
 // damper falls. The samples are close-miked and die fast (C4 drops ~24 dB in
 // its first second), so while the key is down the level is lifted, like a
 // compressor would, and a small room reverb gives it a tail.
-// One note at a time: a new one damps the last. Samples load on first use (or
-// ahead with preload); if one can't be loaded, a small synthesised piano plays.
+// play(): one note at a time, now; a new one damps the last. schedule(): notes
+// at set times, each with its own key length, for playing the roll back.
+// Samples load on first use (or ahead with preload); if one isn't there, a small
+// synthesised piano plays.
 // Or an electric piano: FM, in the manner of the classic tine sound (a 1:1 body
 // with a bark that settles, plus a 14:1 tine that clicks and fades), slightly
 // chorused and gently panned side to side. No samples, and in tune everywhere.
@@ -26,6 +28,7 @@ export class Piano {
   private ready = new Map<number, AudioBuffer>();
   private wave: PeriodicWave;
   private voice: Voice | null = null;
+  private queued = new Set<Voice>(); // from schedule(), until they end
   private seq = 0;
   private bus: GainNode; // dry, and on through the room
   sound: PianoSound = 'grand';
@@ -46,26 +49,40 @@ export class Piano {
 
   /** Plays MIDI note `midi` (rounded to a key), holding the key for `hold` seconds. */
   play(midi: number, hold = 3) {
-    if (this.sound === 'electric') { ++this.seq; return this.electric(Math.round(midi), hold); }
     const m = Math.round(midi), root = rootOf(m), id = ++this.seq;
-    const buf = this.ready.get(root);
-    if (buf) return this.start(buf, m - root, hold);
     this.stop(); // the last note stops now, even while this one loads
-    this.sample(root).then((b) => {
-      if (id !== this.seq) return; // another note was asked for meanwhile
-      if (b) this.start(b, m - root, hold);
-      else this.synth(m, hold);
-    });
+    const go = () => { this.voice = this.voiceAt(m, this.ctx.currentTime + 0.005, hold); };
+    if (this.sound === 'electric' || this.ready.has(root)) return go();
+    this.sample(root).then(() => { if (id === this.seq) go(); }); // unless another note was asked for meanwhile
   }
 
-  /** Damps whatever is sounding. */
+  /** Plays MIDI note `midi` at ctx time `when`, holding the key for `hold` seconds.
+   *  It overlaps whatever else sounds; stopScheduled() damps them all. */
+  schedule(midi: number, when: number, hold: number) {
+    const v = this.voiceAt(Math.round(midi), Math.max(when, this.ctx.currentTime), hold);
+    this.queued.add(v);
+    v.srcs[0].addEventListener('ended', () => this.queued.delete(v));
+  }
+
+  /** Damps every scheduled note; ones that haven't started yet never sound. */
+  stopScheduled() {
+    for (const v of this.queued) damp(v, this.ctx.currentTime);
+    this.queued.clear();
+  }
+
+  /** Damps whatever play() is sounding. */
   stop() {
-    const v = this.voice;
-    if (!v) return;
+    if (this.voice) damp(this.voice, this.ctx.currentTime);
     this.voice = null;
-    const t = this.ctx.currentTime;
-    v.cut.gain.setTargetAtTime(0, t, 0.05);
-    for (const s of v.srcs) try { s.stop(t + 0.4); } catch {}
+  }
+
+  /** Builds note m, starting at t: the chosen sound, or the stand-in while its sample loads. */
+  private voiceAt(m: number, t: number, hold: number): Voice {
+    if (this.sound === 'electric') return this.electric(m, t, hold);
+    const root = rootOf(m), buf = this.ready.get(root);
+    if (buf) return this.start(buf, m - root, t, hold);
+    this.sample(root); // there next time
+    return this.synth(m, t, hold);
   }
 
   private sample(root: number) {
@@ -81,9 +98,8 @@ export class Piano {
     return p;
   }
 
-  private start(buf: AudioBuffer, shift: number, hold: number) {
-    const ctx = this.ctx, t = ctx.currentTime + 0.005;
-    this.stop();
+  private start(buf: AudioBuffer, shift: number, t: number, hold: number): Voice {
+    const ctx = this.ctx;
     const src = new AudioBufferSourceNode(ctx, { buffer: buf, playbackRate: 2 ** (shift / 12) });
     const key = new GainNode(ctx, { gain: GAIN });
     // Lifted evenly in dB while the key is down, so it sings on instead of dying away.
@@ -95,13 +111,12 @@ export class Piano {
     src.connect(key).connect(cut).connect(this.bus);
     src.start(t);
     src.stop(t + hold + RELEASE * 6);
-    this.voice = { cut, srcs: [src] };
+    return { cut, srcs: [src] };
   }
 
   /** The electric piano: three FM pairs into one amp envelope, then a slow autopan. */
-  private electric(m: number, hold: number) {
-    const ctx = this.ctx, t = ctx.currentTime + 0.005;
-    this.stop();
+  private electric(m: number, t: number, hold: number): Voice {
+    const ctx = this.ctx;
     const f = 440 * 2 ** ((m - 69) / 12);
     const end = t + hold + EP_RELEASE * 6;
     const soft = 2 ** (-(m - 60) / 30); // high notes: less bark and tine, as on the real thing
@@ -142,13 +157,12 @@ export class Piano {
     lfo.connect(new GainNode(ctx, { gain: 0.3 })).connect(pan.pan);
     const cut = new GainNode(ctx);
     amp.connect(pan).connect(cut).connect(this.bus);
-    this.voice = { cut, srcs };
+    return { cut, srcs };
   }
 
   /** The stand-in: a few decaying partials through a closing low-pass. */
-  private synth(m: number, hold: number) {
-    const ctx = this.ctx, t = ctx.currentTime + 0.005;
-    this.stop();
+  private synth(m: number, t: number, hold: number): Voice {
+    const ctx = this.ctx;
     const f = 440 * 2 ** ((m - 69) / 12);
     const lp = new BiquadFilterNode(ctx, { type: 'lowpass', Q: 0.7 });
     lp.frequency.setValueAtTime(Math.min(16000, f * 12), t);
@@ -169,8 +183,14 @@ export class Piano {
       o.stop(t + hold + RELEASE * 6);
       return o;
     });
-    this.voice = { cut, srcs: oscs };
+    return { cut, srcs: oscs };
   }
+}
+
+/** Lets a note go at ctx time t: the damper falls fast. */
+function damp(v: Voice, t: number) {
+  v.cut.gain.setTargetAtTime(0, t, 0.05);
+  for (const s of v.srcs) try { s.stop(t + 0.4); } catch {}
 }
 
 /** A small room: stereo noise dying away over `seconds` (−60 dB), darker as it goes, after a short gap. */

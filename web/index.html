@@ -212,7 +212,7 @@
   .sheet section { border-top:1px solid var(--line); padding:14px 0; display:flex; flex-direction:column; gap:12px; }
   .sheet h3 { margin:0; font-size:13px; font-weight:600; color:var(--dim); }
   .sheet .seg { display:flex; }
-  .sheet .seg button { flex:1; min-height:44px; }
+  .sheet .seg button { flex:1 1 auto; min-height:44px; white-space:nowrap; padding-left:8px; padding-right:8px; }
   .sheet label, .sheet .speed { display:flex; align-items:center; justify-content:space-between; gap:12px; color:var(--text); white-space:normal; margin:0; }
   .sheet label:has(input[type=checkbox]) { justify-content:flex-start; }
   .sheet input[type=checkbox] { width:22px; height:22px; margin:0; accent-color:var(--accent); flex:none; }
@@ -281,6 +281,7 @@
           <button data-mode="mix" class="on">Full mix</button>
           <button data-mode="vocals">Vocal</button>
           <button data-mode="instrumental">Instrumental</button>
+          <button data-mode="piano" title="Only the piano roll: its notes on the piano (Note sound picks which), no vocal or instrumental">Piano</button>
         </div>
         <label class="speed" title="Slow the song down without changing its pitch. Practice uses it too. (, slower · . faster)">Speed <select id="speed">
           <option value="1">100%</option>
@@ -311,7 +312,7 @@
         <span class="sep"></span>
         <label title="Hide the melody so you sing it from memory (H)"><input type="checkbox" id="hideMelody"> Hide melody</label>
         <label title="Faint note estimates over the pitch line (not graded)"><input type="checkbox" id="showNotes" checked> Notes</label>
-        <label title="What a note plays when you click it">Note sound <select id="pianoSound"><option value="grand">Grand piano</option><option value="electric">Electric piano</option></select></label>
+        <label title="What a note plays when you click it, and in Piano playback">Note sound <select id="pianoSound"><option value="grand">Grand piano</option><option value="electric">Electric piano</option></select></label>
         <span class="sep"></span>
         <span id="tempo" title="Detected tempo. Tap along to the beat while it plays (or press T) to line the grid up.">♩ –</span>
         <button id="tempoHalf" title="Half the tempo">½×</button><button id="tempoDouble" title="Double the tempo">2×</button>
