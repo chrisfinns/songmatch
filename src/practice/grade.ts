@@ -93,20 +93,74 @@ export function gradeTake(target: Note[], sung: Note[]): Grade {
 // the best shift and tell you), then each moment may be off by a little
 // more. How close counts as a match, and how much timing slack there is,
 // depends on the level (LEVELS).
+//
+// Slides between notes aren't graded: where the melody line climbs or falls
+// faster than `slide` semitones a second it's moving between pitches, and
+// nobody lands those exactly the same. Only where it sits roughly level counts.
 
 export type LineGrade = {
   score: number; // 0–1, strength-weighted share of the line you matched
   shift: number; // seconds you were late (+) or early (−) overall
-  /** Credit per melody frame from `first` (NaN where the melody is silent). */
+  /** Credit per melody frame from `first` (NaN where the melody is silent or
+   *  slides, i.e. isn't graded). */
   credit: Float32Array;
   first: number;
   sungAny: boolean;
+  skipped: number; // share of the voiced line left ungraded as slides (0–1)
 };
 
 export type Strictness = 'easy' | 'normal' | 'strict' | 'pro';
 /** full: semitones off that still earn full credit; zero: where credit runs
- *  out; slack: ± seconds per moment; maxShift: ± seconds for the whole take. */
-export type Level = { full: number; zero: number; slack: number; maxShift: number };
+ *  out; slack: ± seconds per moment; maxShift: ± seconds for the whole take;
+ *  slide: semitones a second past which the line is a slide and isn't graded
+ *  (0 = grade it all; unset = SLIDE_DEFAULT). */
+export type Level = { full: number; zero: number; slack: number; maxShift: number; slide?: number };
+
+/** ~66° on the roll at the default zoom. A 2-semitone step in 60 ms (~25/s)
+ *  is well over. */
+export const SLIDE_DEFAULT = 15;
+const SLOPE_HALF = 0.05; // slope is fitted over ±50 ms, so jitter averages out
+// A slide also has to get somewhere: the line's level over the 100 ms after
+// differs from the 100 ms before by more than this. Vibrato swings fast but
+// stays around one pitch, so even a wide one (±0.8 semitone) is graded.
+const MOVE_HALF = 0.1;
+const MOVE_MIN = 1.25;
+const SLIDE_PAD = 0.01; // ±10 ms either side of a slide go with it
+const MIN_GRADED = 0.25; // a phrase that's nearly all slides is graded whole
+
+/** Per frame in [i0, i1): 1 where the line moves faster than `slide`
+ *  semitones a second to a new pitch (measured within each voiced run). */
+export function slideMask(target: Float32Array, hop: number, i0: number, i1: number, slide: number): Uint8Array {
+  const n = Math.max(0, i1 - i0);
+  const mask = new Uint8Array(n);
+  if (!(slide > 0)) return mask;
+  const half = Math.max(1, Math.round(SLOPE_HALF / hop)), mhalf = Math.max(2, Math.round(MOVE_HALF / hop));
+  const pad = Math.round(SLIDE_PAD / hop);
+  const at = (i: number) => (i >= 0 && i < target.length ? target[i] : NaN);
+  const steep = new Uint8Array(n);
+  for (let i = i0; i < i1; i++) {
+    if (Number.isNaN(at(i))) continue;
+    // Within the voiced run around i, not across a rest.
+    let a = i, b = i;
+    while (a > i - mhalf && !Number.isNaN(at(a - 1))) a--;
+    while (b < i + mhalf && !Number.isNaN(at(b + 1))) b++;
+    // Least-squares slope over ±SLOPE_HALF.
+    const sa = Math.max(a, i - half), sb = Math.min(b, i + half);
+    if (sb - sa < 2) continue;
+    let sx = 0, sy = 0, sxx = 0, sxy = 0;
+    const c = sb - sa + 1;
+    for (let k = sa; k <= sb; k++) { const x = (k - i) * hop; sx += x; sy += target[k]; sxx += x * x; sxy += x * target[k]; }
+    const slope = (c * sxy - sx * sy) / (c * sxx - sx * sx);
+    if (!(Math.abs(slope) > slide)) continue;
+    // And a move: mean level after vs before.
+    let before = 0, after = 0;
+    for (let k = a; k <= i; k++) before += target[k];
+    for (let k = i; k <= b; k++) after += target[k];
+    if (Math.abs(after / (b - i + 1) - before / (i - a + 1)) > MOVE_MIN) steep[i - i0] = 1;
+  }
+  for (let j = 0; j < n; j++) if (steep[j]) for (let d = -pad; d <= pad; d++) if (j + d >= 0 && j + d < n) mask[j + d] = 1;
+  return mask;
+}
 export const LEVELS: Record<Strictness, Level & { label: string }> = {
   easy: { label: 'Easy', full: 0.5, zero: 1.25, slack: 0.25, maxShift: 0.5 },
   normal: { label: 'Normal', full: 0.35, zero: 0.8, slack: 0.12, maxShift: 0.3 },
@@ -134,11 +188,16 @@ export function gradeLine(
   const LINE_SLACK = L.slack, MAX_SHIFT = L.maxShift;
   const pts: { t: number; m: number }[] = [];
   for (let k = 0; k < sung.length; k++) if (!Number.isNaN(sung[k])) pts.push({ t: sungStart + k * sungHop, m: sung[k] });
-  const frames: number[] = [];
-  for (let i = Math.max(0, i0); i < Math.min(target.length, i1); i++) if (!Number.isNaN(target[i])) frames.push(i);
   const w = (i: number) => 0.15 + 0.85 * (strength?.[i] ?? 1);
+  const voiced: number[] = [];
+  for (let i = Math.max(0, i0); i < Math.min(target.length, i1); i++) if (!Number.isNaN(target[i])) voiced.push(i);
+  const slides = slideMask(target, hop, i0, i1, L.slide ?? SLIDE_DEFAULT);
+  let frames = voiced.filter((i) => !slides[i - i0]);
+  const weight = (fs: number[]) => fs.reduce((s, i) => s + w(i), 0);
+  if (weight(frames) < MIN_GRADED * weight(voiced)) frames = voiced;
+  const skipped = voiced.length ? 1 - frames.length / voiced.length : 0;
   const out = new Float32Array(Math.max(0, i1 - i0)).fill(NaN);
-  if (!frames.length) return { score: 0, shift: 0, credit: out, first: i0, sungAny: pts.length > 0 };
+  if (!frames.length) return { score: 0, shift: 0, credit: out, first: i0, sungAny: pts.length > 0, skipped };
 
   // Best credit for melody frame i if the take is shifted by `shift`.
   const best = (i: number, shift: number, slack = LINE_SLACK) => {
@@ -152,7 +211,7 @@ export function gradeLine(
     }
     return c;
   };
-  const total = frames.reduce((s, i) => s + w(i), 0);
+  const total = weight(frames);
   const scoreAt = (shift: number, slack = LINE_SLACK) => frames.reduce((s, i) => s + w(i) * best(i, shift, slack), 0) / total;
 
   // How late or early you were overall: the shift that fits with tight timing.
@@ -163,5 +222,5 @@ export function gradeLine(
   }
   const score = Math.max(scoreAt(shift), scoreAt(0));
   for (const i of frames) out[i - i0] = best(i, shift);
-  return { score, shift: Math.abs(shift) < 0.05 ? 0 : shift, credit: out, first: i0, sungAny: pts.length > 0 };
+  return { score, shift: Math.abs(shift) < 0.05 ? 0 : shift, credit: out, first: i0, sungAny: pts.length > 0, skipped };
 }

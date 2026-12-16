@@ -360,10 +360,11 @@
           <label title="Off by this much or more: no credit. Between the two, partial credit.">No credit past <input type="range" id="g-zero" min="10" max="150" step="1"><output id="g-zero-out"></output></label>
           <label title="How far each moment may be ahead of or behind the melody">Timing slack <input type="range" id="g-slack" min="0" max="300" step="5"><output id="g-slack-out"></output></label>
           <label title="How late or early the whole take may be and still be lined up">Whole take late/early <input type="range" id="g-shift" min="0" max="500" step="10"><output id="g-shift-out"></output></label>
+          <label title="Where the melody line climbs or falls faster than this it's sliding between notes: those moments aren't graded. Lower skips more; far right grades everything.">Skip slides steeper than <input type="range" id="g-slide" min="5" max="41" step="1"><output id="g-slide-out"></output></label>
           <label title="Score needed for a take to count as a pass">Pass mark <input type="range" id="g-pass" min="50" max="100" step="1"><output id="g-pass-out"></output></label>
           <label title="Passes in a row before a phrase is mastered">To master <input type="range" id="g-master" min="1" max="10" step="1"><output id="g-master-out"></output></label>
-          <button id="gradingReset" title="Back to Normal, 80% pass mark, 3 in a row">Reset</button>
-          <div class="ghint">Moving a pitch or timing slider switches to Custom. Pass mark and passes to master apply to every preset.</div>
+          <button id="gradingReset" title="Back to Normal, slides over 15 st/s skipped, 80% pass mark, 3 in a row">Reset</button>
+          <div class="ghint">Moving a pitch or timing slider switches to Custom. Slides, pass mark and passes to master apply to every preset.</div>
         </div>
         <div class="prow small">
           <button id="hearBtn" disabled title="Play your last take back (L)">▶ Hear last take</button>

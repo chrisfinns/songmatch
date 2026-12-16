@@ -5,7 +5,7 @@ import { PitchDetector } from './melody/pitch.js';
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
 import { MIN_NOTE, moveEdge, moveNote, noteAt, removeNote, setPitch, splitAt } from './melody/edit.ts';
 import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
-import { foldDist, gradeLine, LEVELS, type Level, type LineGrade, type Strictness } from './practice/grade.ts';
+import { foldDist, gradeLine, LEVELS, SLIDE_DEFAULT, type Level, type LineGrade, type Strictness } from './practice/grade.ts';
 import { detectPhrases, MASTERED, notesIn, PASS, record, status as statusOf, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
 import { Piano, type PianoSound } from './playback/piano.ts';
@@ -31,7 +31,7 @@ const PHONE = setupPhone(() => closeSong());
 // Grading in force: the pitch/timing tolerances (a preset's, or your own),
 // the pass mark and how many passes in a row master a phrase. Remembered.
 type Grading = Level & { pass: number; mastered: number };
-const GRADING_DEFAULT: Grading = { ...LEVELS.normal, pass: PASS, mastered: MASTERED };
+const GRADING_DEFAULT: Grading = { ...LEVELS.normal, slide: SLIDE_DEFAULT, pass: PASS, mastered: MASTERED };
 const grading: Grading = { ...GRADING_DEFAULT, ...JSON.parse(localStorage.getItem('songmatch-grading') || '{}') };
 delete (grading as any).label;
 const status = (p: Phrase) => statusOf(p, grading.mastered);
@@ -759,12 +759,15 @@ const GRADING_UI: [keyof Grading, string, number, (v: number) => string][] = [
   ['zero', 'g-zero', 100, (v) => `±${v}¢`],
   ['slack', 'g-slack', 1000, (v) => `±${(v / 1000).toFixed(2)} s`],
   ['maxShift', 'g-shift', 1000, (v) => `±${(v / 1000).toFixed(2)} s`],
+  ['slide', 'g-slide', 1, (v) => (v > SLIDE_MAX ? 'off' : `${v} st/s`)],
   ['pass', 'g-pass', 100, (v) => `${v}%`],
   ['mastered', 'g-master', 1, (v) => `${v} in a row`],
 ];
+// The slide slider's far right is "off" (grade slides too), stored as 0.
+const SLIDE_MAX = 40;
 function showGrading(refresh = true) {
   for (const [k, id, scale, fmt] of GRADING_UI) {
-    const v = Math.round(grading[k] * scale);
+    const v = k === 'slide' && !grading.slide ? SLIDE_MAX + 1 : Math.round((grading[k] ?? 0) * scale);
     $<HTMLInputElement>(id).value = String(v);
     $(`${id}-out`).textContent = fmt(v);
   }
@@ -778,10 +781,11 @@ function usePreset() {
 for (const [k, id, scale] of GRADING_UI) {
   $<HTMLInputElement>(id).oninput = () => {
     grading[k] = Number($<HTMLInputElement>(id).value) / scale;
+    if (k === 'slide' && grading.slide! > SLIDE_MAX) grading.slide = 0;
     // Full credit always ends before credit runs out.
     if (k === 'full' && grading.zero < grading.full + 0.05) grading.zero = grading.full + 0.05;
     if (k === 'zero' && grading.full > grading.zero - 0.05) grading.full = Math.max(0.05, grading.zero - 0.05);
-    if (k !== 'pass' && k !== 'mastered' && $<HTMLSelectElement>('strict').value !== 'custom') {
+    if (k !== 'pass' && k !== 'mastered' && k !== 'slide' && $<HTMLSelectElement>('strict').value !== 'custom') {
       $<HTMLSelectElement>('strict').value = 'custom';
       $('strict').dispatchEvent(new Event('change'));
     }
@@ -1077,7 +1081,7 @@ function showResult(g: LineGrade, p: Phrase, rate = 1) {
   const notes: string[] = [];
   if (!g.sungAny) notes.push("Didn't hear you: check the mic and its level.");
   else {
-    notes.push('Green on the line: you matched it. Red: you missed it.');
+    notes.push('Green on the line: you matched it. Red: you missed it.' + (g.skipped > 0.005 ? ' Blue: slides between notes, not graded.' : ''));
     // shift is in song time; slowed down, you were that much more out in real time.
     if (g.shift) notes.push(`You were ${Math.abs(g.shift / rate).toFixed(1)} s ${g.shift > 0 ? 'late' : 'early'} overall (allowed).`);
   }

@@ -85,9 +85,10 @@ test('gradeLine: matching contour scores high, even late, an octave down, or loo
   assert.ok(sharp.score < 0.4, `a tone sharp ${sharp.score}`); // still crosses the right pitches in slides
   const flat = gradeLine(target, undefined, hop, 0, 300, new Float32Array(300).fill(67), hop, 0);
   assert.ok(flat.score < 0.05, `one wrong pitch throughout ${flat.score}`);
-  // Sung 20 % slower: drifts up to 0.5 s by the end; slack + shift absorb most of it.
-  const slow = new Float32Array(360).fill(NaN);
-  for (let k = 0; k < 360; k++) slow[k] = target[Math.floor(k / 1.2)];
+  // Sung 30 % slower: drifts up to 0.75 s by the end; slack + shift absorb most of it.
+  // (Slides aren't graded, so the drift only shows on the level parts.)
+  const slow = new Float32Array(390).fill(NaN);
+  for (let k = 0; k < 390; k++) slow[k] = target[Math.floor(k / 1.3)];
   const s = gradeLine(target, undefined, hop, 0, 300, slow, hop, 0, 'easy');
   assert.ok(s.score > 0.85, `slower ${s.score}`);
   const sn = gradeLine(target, undefined, hop, 0, 300, slow, hop, 0).score;
@@ -120,3 +121,25 @@ test('custom grading: tighter tolerance, pass mark and mastery count', async () 
   assert.equal(status(p), 'mastered');
   assert.equal(status(p, 5), 'practice');
 });
+
+test('gradeLine: slides between notes are not graded, level parts and vibrato are', async () => {
+  const { gradeLine, slideMask } = await import('../src/practice/grade.ts');
+  const hop = 0.01;
+  // 1 s at 60, a fast slide up to 64 in 0.1 s (40 st/s), 1 s at 64.
+  const target = Float32Array.from({ length: 210 }, (_, i) => (i < 100 ? 60 : i < 110 ? 60 + (i - 100) * 0.4 : 64));
+  // Sung: level parts right, the slide wrong (held low, then jumped late).
+  const sung = Float32Array.from({ length: 210 }, (_, i) => (i < 108 ? 60 : i < 112 ? 67 : 64));
+  const g = gradeLine(target, undefined, hop, 0, 210, sung, hop, 0, 'strict');
+  assert.ok(g.score > 0.99, `slide skipped ${g.score}`);
+  assert.ok(g.skipped > 0.03 && g.skipped < 0.15, `skipped ${g.skipped}`);
+  assert.ok(Number.isNaN(g.credit[105]) && g.credit[50] === 1, 'slide frames carry no credit');
+  const all = gradeLine(target, undefined, hop, 0, 210, sung, hop, 0, { ...LEVELS_STRICT, slide: 0 });
+  assert.ok(all.score < g.score && all.skipped === 0, `slide: 0 grades it all ${all.score}`);
+  // A sung ±½-semitone vibrato at 5.5 Hz is a held note, not a slide.
+  const vib = Float32Array.from({ length: 200 }, (_, i) => 62 + 0.5 * Math.sin(2 * Math.PI * 5.5 * i * hop));
+  assert.equal(slideMask(vib, hop, 0, 200, 15).reduce((s, v) => s + v, 0), 0);
+  // A phrase that is nearly all slide is graded whole.
+  const ramp = Float32Array.from({ length: 40 }, (_, i) => 60 + i * 0.3);
+  assert.equal(gradeLine(ramp, undefined, hop, 0, 40, ramp, hop, 0).skipped, 0);
+});
+const LEVELS_STRICT = { full: 0.25, zero: 0.6, slack: 0.06, maxShift: 0.15 };
