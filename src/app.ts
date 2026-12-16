@@ -8,7 +8,7 @@ import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/temp
 import { foldDist, gradeLine, LEVELS, type Level, type LineGrade, type Strictness } from './practice/grade.ts';
 import { detectPhrases, MASTERED, notesIn, PASS, record, status as statusOf, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
-import { Piano } from './playback/piano.ts';
+import { Piano, type PianoSound } from './playback/piano.ts';
 import { StemPlayer } from './playback/player.ts';
 import {
   clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, updateSong, usage,
@@ -481,11 +481,7 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   $<HTMLSelectElement>('sensitivity').value = meta.analysis?.sensitivity ?? DEFAULT_SENSITIVITY;
   view = fitView(rollStart(0), true) ?? view;
   preparePlayer();
-  // The piano samples for this song's range, once the stems are in, so a click on a note plays at once.
-  if (meta.notes.length) {
-    const keys = meta.notes.map((n) => Math.round(n.midi));
-    setTimeout(() => piano.preload(Math.min(...keys) - 2, Math.max(...keys) + 2), 1000);
-  }
+  setTimeout(preloadPiano, 1000); // once the stems are in
   if (meta.tempo === undefined) requestTempo(meta, i);
   if (!meta.phrases) { meta.phrases = detectPhrases(meta.notes, meta.tempo ?? null); updateSong(meta); }
   selected = meta.phrases[0]?.id ?? null;
@@ -1739,6 +1735,23 @@ function playNote(n: Note) {
   actx.resume();
   piano.play(n.midi, Math.min(6, Math.max(3, n.t1 - n.t0)));
 }
+
+/** Loads the grand piano samples for the open song's range, so a click on a note plays at once. */
+function preloadPiano() {
+  if (!current?.notes.length || piano.sound !== 'grand') return;
+  const keys = current.notes.map((n) => Math.round(n.midi));
+  piano.preload(Math.min(...keys) - 2, Math.max(...keys) + 2);
+}
+
+// The sound a clicked note plays, remembered. Picking one plays it.
+const soundSel = $<HTMLSelectElement>('pianoSound');
+soundSel.value = piano.sound = localStorage.getItem('songmatch-piano') === 'electric' ? 'electric' : 'grand';
+soundSel.onchange = () => {
+  piano.sound = soundSel.value as PianoSound;
+  localStorage.setItem('songmatch-piano', piano.sound);
+  preloadPiano();
+  playNote(current?.notes[selNote] ?? { t0: 0, t1: 0, midi: 60 });
+};
 
 function selectNote(i: number) {
   selNote = i;

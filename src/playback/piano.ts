@@ -6,14 +6,20 @@
 // compressor would, and a small room reverb gives it a tail.
 // One note at a time: a new one damps the last. Samples load on first use (or
 // ahead with preload); if one can't be loaded, a small synthesised piano plays.
+// Or an electric piano: FM, in the manner of the classic tine sound (a 1:1 body
+// with a bark that settles, plus a 14:1 tine that clicks and fades), slightly
+// chorused and gently panned side to side. No samples, and in tune everywhere.
 
 const FIRST = 33, LAST = 93, STEP = 3; // MIDI: A1 to A6, every minor third
 const GAIN = 2; // the samples peak around -10 dBFS
 const RELEASE = 0.3; // s, time constant of the damper after the key comes up
 const LIFT = 3.2, LIFT_TIME = 1.2; // ×(≈ +10 dB), reached this many seconds into the note
 const WET = 0.35; // room reverb level
+const EP_GAIN = 0.5;
+const EP_RELEASE = 0.15; // s: electric piano dampers bite quicker
 
 type Voice = { cut: GainNode; srcs: AudioScheduledSourceNode[] };
+export type PianoSound = 'grand' | 'electric';
 
 export class Piano {
   private buffers = new Map<number, Promise<AudioBuffer | null>>();
@@ -21,8 +27,8 @@ export class Piano {
   private wave: PeriodicWave;
   private voice: Voice | null = null;
   private seq = 0;
-
   private bus: GainNode; // dry, and on through the room
+  sound: PianoSound = 'grand';
 
   constructor(private ctx: BaseAudioContext, out: AudioNode, private base = 'piano/') {
     this.bus = new GainNode(ctx);
@@ -40,6 +46,7 @@ export class Piano {
 
   /** Plays MIDI note `midi` (rounded to a key), holding the key for `hold` seconds. */
   play(midi: number, hold = 3) {
+    if (this.sound === 'electric') { ++this.seq; return this.electric(Math.round(midi), hold); }
     const m = Math.round(midi), root = rootOf(m), id = ++this.seq;
     const buf = this.ready.get(root);
     if (buf) return this.start(buf, m - root, hold);
@@ -89,6 +96,53 @@ export class Piano {
     src.start(t);
     src.stop(t + hold + RELEASE * 6);
     this.voice = { cut, srcs: [src] };
+  }
+
+  /** The electric piano: three FM pairs into one amp envelope, then a slow autopan. */
+  private electric(m: number, hold: number) {
+    const ctx = this.ctx, t = ctx.currentTime + 0.005;
+    this.stop();
+    const f = 440 * 2 ** ((m - 69) / 12);
+    const end = t + hold + EP_RELEASE * 6;
+    const soft = 2 ** (-(m - 60) / 30); // high notes: less bark and tine, as on the real thing
+    const srcs: AudioScheduledSourceNode[] = [];
+    const osc = (freq: number, detune = 0) => {
+      const o = new OscillatorNode(ctx, { frequency: freq, detune });
+      o.start(t);
+      o.stop(end);
+      srcs.push(o);
+      return o;
+    };
+    // Key down: a quick bark that settles, then the tine rings on, dying slowly. Key up: dampers.
+    const amp = new GainNode(ctx, { gain: 0 });
+    amp.gain.setValueAtTime(0, t);
+    amp.gain.linearRampToValueAtTime(EP_GAIN, t + 0.003);
+    amp.gain.setTargetAtTime(EP_GAIN * 0.5, t + 0.003, 0.12);
+    amp.gain.setTargetAtTime(0, t + 0.35, Math.max(0.8, 3.5 * 2 ** (-(m - 60) / 24)));
+    amp.gain.setTargetAtTime(0, t + hold, EP_RELEASE);
+    /** A sine carrier at f, frequency-modulated by a sine at f·ratio, its index going from i0 to i1. */
+    const pair = (ratio: number, i0: number, i1: number, tau: number, level: number, detune: number, fade?: number) => {
+      const mf = f * ratio;
+      if (mf > 15000) return; // past this the tine only aliases
+      const car = osc(f, detune), mod = osc(mf, detune);
+      const idx = new GainNode(ctx, { gain: 0 });
+      idx.gain.setValueAtTime(i0 * mf, t);
+      idx.gain.setTargetAtTime(i1 * mf, t, tau);
+      mod.connect(idx).connect(car.frequency);
+      const lvl = new GainNode(ctx, { gain: level });
+      if (fade) lvl.gain.setTargetAtTime(0, t + 0.003, fade);
+      car.connect(lvl).connect(amp);
+    };
+    pair(1, 1.8 * soft, 0.25, 0.35, 0.8, -2); // body
+    pair(1, 1.2 * soft, 0.12, 0.5, 0.16, 2); // a faint copy a few cents up: chorus, not wobble
+    pair(14, 2.2 * soft, 0, 0.03, 0.35 * soft, 0, 0.18); // tine: a metallic click that fades fast
+    // Suitcase-style autopan.
+    const pan = new StereoPannerNode(ctx);
+    const lfo = osc(4.2);
+    lfo.connect(new GainNode(ctx, { gain: 0.3 })).connect(pan.pan);
+    const cut = new GainNode(ctx);
+    amp.connect(pan).connect(cut).connect(this.bus);
+    this.voice = { cut, srcs };
   }
 
   /** The stand-in: a few decaying partials through a closing low-pass. */
