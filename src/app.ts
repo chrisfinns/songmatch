@@ -1060,7 +1060,7 @@ function hearTake(after?: () => void) {
   hearing = true;
   applyMode();
   pstatus(mode === 'take' ? 'Your take…' : mode === 'both' ? 'You + the original…' : `You (${mode === 'lr' ? 'left' : 'right'}) vs the original…`);
-  requestAnimationFrame(loop);
+  loop();
   const t = window.setTimeout(() => {
     stopHearing();
     if (after) after(); else pstatus('Press Practice to go again, or L to hear it again.');
@@ -1443,11 +1443,16 @@ function drawRoll(t: number) {
   g.fillRect(X(t) - 1, 0, 2, h);
 }
 
+// One frame loop at a time: play() runs again on every seek, loop jump or
+// phrase nudge, and a second chain would double the drawing each time.
+let loopRaf = 0;
 function loop() {
+  cancelAnimationFrame(loopRaf);
+  loopRaf = 0;
   liveTick();
   draw();
   if (practice.active && recorder.recording) $('meter').style.width = `${Math.min(100, recorder.level() * 250)}%`;
-  if (playing || practice.active || hearing) requestAnimationFrame(loop);
+  if (playing || practice.active || hearing) loopRaf = requestAnimationFrame(loop);
 }
 
 // Click or drag along the waveform to move the playhead (playback pauses while
