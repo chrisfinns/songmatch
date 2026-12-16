@@ -19,6 +19,8 @@ export type SongMeta = {
   pitch: Float32Array;
   strength?: Float32Array;
   notes: Note[];
+  /** Set once you've edited the notes by hand; a new analysis version then leaves them be. */
+  notesEdited?: boolean;
   /** How the melody was found; songs from before this field are re-analysed. */
   analysis?: { version: number; sensitivity: Sensitivity };
   /** Beat grid; null if none was found. `tapped` once you've aligned it by hand. */

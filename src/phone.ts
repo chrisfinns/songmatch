@@ -73,8 +73,8 @@ export function setupPhone(back: () => void): boolean {
   // Hide melody floats on the roll as a toggle.
   const hide = $('hideMelody').closest('label')!;
   hide.classList.add('chip');
-  const rollWrap = el('div', 'rollwrap');
-  rollWrap.append(roll, hide);
+  const rollWrap = roll.parentElement!; // .rollwrap, which also holds the note bar
+  rollWrap.append(hide);
   const name = el('div', 'pname');
   name.append(phraseName, phraseInfo);
   const phraseBar = el('div', 'pphrase');
@@ -107,7 +107,7 @@ export function setupPhone(back: () => void): boolean {
   const speed = song.querySelector('.speed')!;
   const full = el('a', 'fullview', 'Switch to the full view');
   (full as HTMLAnchorElement).href = '?view=full';
-  const hint = el('div', 'hint', 'Swipe sideways on the piano roll to move through the song (flick to coast). Drag along the waveform to jump. Press and hold on the roll, then drag, to make a phrase. Pinch to zoom.');
+  const hint = el('div', 'hint', 'Swipe sideways on the piano roll to move through the song (flick to coast). Drag along the waveform to jump. Press and hold on the roll, then drag, to make a phrase. Pinch to zoom. Tap a note to hear it and pick it; drag the picked note up or down to change it, or its ends to move them.');
   sheet.append(head,
     section('Sound', mode, speed, song.querySelector('.mixer')!),
     section('Piano roll', song.querySelector('.rollbar')!),

@@ -3,10 +3,12 @@ import { PitchDetector } from './melody/pitch.js';
 // the waveform / piano-roll views.
 
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
+import { MIN_NOTE, moveEdge, noteAt, removeNote, setPitch, splitAt } from './melody/edit.ts';
 import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
 import { foldDist, gradeLine, LEVELS, type Level, type LineGrade, type Strictness } from './practice/grade.ts';
 import { detectPhrases, MASTERED, notesIn, PASS, record, status as statusOf, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
+import { Piano } from './playback/piano.ts';
 import { StemPlayer } from './playback/player.ts';
 import {
   clearModel, clearSongs, deleteSong, listSongs, loadStem, modelCached, saveSong, updateSong, usage,
@@ -268,6 +270,7 @@ player.out.instrumental.connect(pans.instrumental).connect(gains.instrumental);
 gains.vocals.connect(master);
 gains.instrumental.connect(master);
 master.connect(actx.destination);
+const piano = new Piano(actx, master); // clicking a note plays it
 
 // iPhone: Web Audio is "ambient" there by default, so the silent switch mutes
 // the song. Ask for playback instead, and play-and-record once the mic is open.
@@ -430,6 +433,13 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (!current || ['INPUT', 'SELECT'].includes((e.target as HTMLElement).tagName)) return;
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); undoNotes(); return; }
+  if (noteBarOpen) {
+    if (e.key === 'Escape') return closeNoteBar();
+    if (selNote >= 0 && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) { e.preventDefault(); return nudgeNote(e.code === 'ArrowUp' ? 1 : -1); }
+    if (e.key === 'Delete' || e.key === 'Backspace') return deleteNote(); // never the phrase while the note bar is up
+    if (selNote >= 0 && (e.key === 's' || e.key === 'S')) return splitNote();
+  }
   if (e.key === 'l' || e.key === 'L') hearing ? stopHearing() : hearTake();
   if (e.key === 'o' || e.key === 'O') setLoop(!looping);
   if ((e.key === 'Delete' || e.key === 'Backspace') && !practice.active) deletePhrase();
@@ -474,6 +484,8 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   if (meta.tempo === undefined) requestTempo(meta, i);
   if (!meta.phrases) { meta.phrases = detectPhrases(meta.notes, meta.tempo ?? null); updateSong(meta); }
   selected = meta.phrases[0]?.id ?? null;
+  noteHistory = [];
+  closeNoteBar();
   stopHearing();
   lastTake = null;
   $<HTMLButtonElement>('hearBtn').disabled = true;
@@ -490,6 +502,7 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
 // A second worker, so re-analysing never waits on (or interrupts) a split.
 const analyser = new Worker('split-worker.js', { type: 'module' });
 const analysing = new Map<string, Sensitivity>();
+const replaceNotes = new Set<string>(); // songs whose edited notes you agreed to replace
 
 async function reanalyse(meta: SongMeta, sensitivity: Sensitivity, vocals?: Int16Array[]) {
   const v = vocals ?? (await loadStem(meta.id, 'vocals'));
@@ -508,12 +521,20 @@ analyser.onmessage = async (e) => {
   const sensitivity = analysing.get(id);
   analysing.delete(id);
   showAnalysing();
-  if (error || !sensitivity) { if (error) alert(`Could not analyse the melody: ${error}`); return; }
-  const update = { hop: melody.hop, pitch: melody.pitch, strength: melody.strength, notes: melody.notes, analysis: { version: ANALYSIS_VERSION, sensitivity } };
+  if (error || !sensitivity) { replaceNotes.delete(id); if (error) alert(`Could not analyse the melody: ${error}`); return; }
   const open = current && current.id === id ? current : null;
   const meta = open ?? songs.find((s) => s.id === id);
+  const replace = replaceNotes.delete(id);
   if (!meta) return;
-  Object.assign(meta, update);
+  // Notes you've edited survive a re-analysis you didn't ask for (a new version
+  // of the analysis); picking a pitch detection setting replaces them.
+  const keepNotes = !!meta.notesEdited && !replace;
+  Object.assign(meta, { hop: melody.hop, pitch: melody.pitch, strength: melody.strength, analysis: { version: ANALYSIS_VERSION, sensitivity } });
+  if (!keepNotes) {
+    meta.notes = melody.notes;
+    delete meta.notesEdited;
+    if (meta === current) { noteDrag = null; noteHistory = []; closeNoteBar(); }
+  }
   // Phrases follow the new melody unless you've already practised them.
   if (!meta.phrases?.some((p) => p.attempts.length)) meta.phrases = detectPhrases(meta.notes, meta.tempo ?? null);
   await updateSong(meta);
@@ -527,7 +548,14 @@ function showAnalysing() {
 }
 
 $<HTMLSelectElement>('sensitivity').onchange = (e) => {
-  if (current) reanalyse(current, (e.target as HTMLSelectElement).value as Sensitivity);
+  const sel = e.target as HTMLSelectElement;
+  if (!current) return;
+  if (current.notesEdited && !confirm('Detecting the pitch again replaces the notes you’ve edited. Go ahead?')) {
+    sel.value = current.analysis?.sensitivity ?? DEFAULT_SENSITIVITY;
+    return;
+  }
+  replaceNotes.add(current.id);
+  reanalyse(current, sel.value as Sensitivity);
 };
 
 
@@ -592,10 +620,10 @@ let hideMelody = localStorage.getItem('songmatch-hide') === '1';
 let showNotes = localStorage.getItem('songmatch-notes') !== '0';
 const notesBox = $<HTMLInputElement>('showNotes');
 notesBox.checked = showNotes;
-notesBox.onchange = () => { showNotes = notesBox.checked; localStorage.setItem('songmatch-notes', showNotes ? '1' : '0'); draw(); };
+notesBox.onchange = () => { showNotes = notesBox.checked; localStorage.setItem('songmatch-notes', showNotes ? '1' : '0'); if (!showNotes) closeNoteBar(); draw(); };
 const hideBox = $<HTMLInputElement>('hideMelody');
 hideBox.checked = hideMelody;
-hideBox.onchange = () => { hideMelody = hideBox.checked; localStorage.setItem('songmatch-hide', hideMelody ? '1' : '0'); draw(); };
+hideBox.onchange = () => { hideMelody = hideBox.checked; localStorage.setItem('songmatch-hide', hideMelody ? '1' : '0'); if (hideMelody) closeNoteBar(); draw(); };
 const lane = $<HTMLCanvasElement>('lane');
 const phrases = () => current?.phrases ?? [];
 const selectedPhrase = () => phrases().find((p) => p.id === selected) ?? null;
@@ -877,6 +905,7 @@ async function startPractice() {
     return;
   }
   if (!(await preparePlayer())) return;
+  closeNoteBar();
   practice.active = true;
   applyMode();
   $('practiceBtn').textContent = 'Stop';
@@ -1244,7 +1273,7 @@ function drawMelodyLine(
 function drawRoll(t: number) {
   const { g, w, h } = fit(roll);
   const t0 = rollStart(t);
-  view = fitView(t0) ?? view;
+  if (!noteDrag) view = fitView(t0) ?? view; // rows hold still under a note being dragged
   const { lo, hi } = view;
   const rowH = h / (hi - lo + 1);
   const pxs = (w - GUTTER) / windowSec;
@@ -1306,21 +1335,23 @@ function drawRoll(t: number) {
 
   // Note estimates: faint, for reference only (not graded). Hidden: sing from memory.
   const labels: [string, number, number][] = [];
-  for (const n of hideMelody || !showNotes ? [] : current!.notes) {
-    if (n.t1 < t0 || n.t0 > t0 + windowSec) continue;
+  // The one picked for editing is solid.
+  (hideMelody || !showNotes ? [] : current!.notes).forEach((n, i) => {
+    if (n.t1 < t0 || n.t0 > t0 + windowSec) return;
     const m = Math.round(n.midi);
     const x = X(n.t0), wd = Math.max(2, (n.t1 - n.t0) * pxs);
+    const sel = i === selNote;
     g.beginPath();
     g.roundRect(x, Y(m) - rowH * 0.42, wd, rowH * 0.84, 3);
-    g.fillStyle = 'rgba(95,211,141,0.13)';
+    g.fillStyle = sel ? 'rgba(95,211,141,0.38)' : 'rgba(95,211,141,0.13)';
     g.fill();
-    g.lineWidth = 1;
-    g.strokeStyle = 'rgba(95,211,141,0.35)';
+    g.lineWidth = sel ? 2 : 1;
+    g.strokeStyle = sel ? '#5fd38d' : 'rgba(95,211,141,0.35)';
     if (n.glide) g.setLineDash([4, 3]);
     g.stroke();
     g.setLineDash([]);
     if (wd > 26 && rowH >= 10) labels.push([(n.glide ? '~' : '') + noteName(m), x + 4, Y(m)]);
-  }
+  });
 
   // The melody's pitch line: a smoothed ribbon whose width and opacity follow
   // how strongly it's sung (fading at breaths and phrase tails), with a crisp
@@ -1449,7 +1480,8 @@ overview.addEventListener('pointercancel', () => {
   if (d?.resume) play();
 });
 
-// The piano roll. Click or tap to jump.
+// The piano roll. Click or tap to jump; click or tap a note to hear it (see
+// "Editing notes" below for dragging and splitting them).
 //   Mouse / pen: drag across it to make a phrase (snapped to beats; Alt: no snap).
 //   Touch: swipe sideways to move through the song (flick to coast); press and
 //   hold, then drag, to make a phrase; pinch to zoom. Up-and-down swipes are
@@ -1466,9 +1498,13 @@ const rollTime = (clientX: number, viewStart: number) => {
 };
 
 roll.addEventListener('pointerdown', (e) => {
-  if (!current) return;
+  if (!current || noteDrag) return;
   stopCoast();
-  if (e.pointerType === 'touch') return touchDown(e);
+  const touch = e.pointerType === 'touch';
+  // Mouse: any note can be dragged. Touch: only the picked one, so swipes still scrub.
+  const hit = touch || e.button === 0 ? noteHit(e, touch) : null;
+  if (hit && (!touch || (hit.i === selNote && !touches.size))) return startNoteDrag(e, hit);
+  if (touch) return touchDown(e);
   if (e.button !== 0 || e.clientX - roll.getBoundingClientRect().left < GUTTER) return;
   const viewStart = rollStart(now());
   const t = rollTime(e.clientX, viewStart);
@@ -1476,8 +1512,9 @@ roll.addEventListener('pointerdown', (e) => {
   roll.setPointerCapture(e.pointerId);
 });
 roll.addEventListener('pointermove', (e) => {
+  if (noteDrag) { if (e.pointerId === noteDrag.id) moveNoteDrag(e); return; }
   if (e.pointerType === 'touch') return touchMove(e);
-  if (!rollDrag) return;
+  if (!rollDrag) return hoverCursor(e);
   if (!rollDrag.moved && Math.abs(e.clientX - rollDrag.x0) > 6) {
     rollDrag.moved = true;
     if (playing) { pause(); }
@@ -1488,6 +1525,7 @@ roll.addEventListener('pointermove', (e) => {
   if (rollDrag.moved) { rollDrag.b = rollTime(e.clientX, rollDrag.viewStart); draw(); }
 });
 roll.addEventListener('pointerup', (e) => {
+  if (noteDrag) { if (e.pointerId === noteDrag.id) endNoteDrag(false); return; }
   if (e.pointerType === 'touch') return touchUp(e, false);
   const d = rollDrag;
   rollDrag = null;
@@ -1496,6 +1534,7 @@ roll.addEventListener('pointerup', (e) => {
   makePhrase(Math.min(d.a, d.b), Math.max(d.a, d.b), !e.altKey);
 });
 roll.addEventListener('pointercancel', (e) => {
+  if (noteDrag) { if (e.pointerId === noteDrag.id) endNoteDrag(true); return; }
   if (e.pointerType === 'touch') return touchUp(e, true);
   rollDrag = null;
   draw();
@@ -1506,7 +1545,16 @@ roll.onclick = (e) => {
   const r = roll.getBoundingClientRect();
   const x = e.clientX - r.left;
   if (x < GUTTER) return;
+  // A tap on a note picks it and plays it (a mouse did that on the press).
+  const hit = noteHit(e, (e as PointerEvent).pointerType !== 'mouse');
+  if (hit) { selectNote(hit.i); playNote(current.notes[hit.i]); return; }
+  closeNoteBar();
   seek(rollStart(now()) + (x - GUTTER) * secPerPx());
+};
+// Double-click a note to split it there.
+roll.ondblclick = (e) => {
+  const hit = noteHit(e, false);
+  if (hit) splitNote(hit.i, hit.t);
 };
 
 // Touch gestures on the roll.
@@ -1639,9 +1687,172 @@ function stopCoast() {
 
 // Once a touch is scrubbing, making a phrase or pinching, the page must not scroll
 // or zoom under it; a long press must not open the callout menu.
-roll.addEventListener('touchmove', (e) => { if (touchMode && touchMode !== 'pending') e.preventDefault(); }, { passive: false });
+roll.addEventListener('touchmove', (e) => { if (noteDrag || (touchMode && touchMode !== 'pending')) e.preventDefault(); }, { passive: false });
 roll.addEventListener('contextmenu', (e) => e.preventDefault());
 roll.addEventListener('gesturestart', (e) => e.preventDefault()); // Safari's own pinch
+
+// ---------------------------------------------------------------- editing notes
+
+// The note estimates can be fixed by hand; the pitch line they came from can't.
+// Click or tap a note to hear it and pick it. Drag its middle up or down to
+// change its pitch, or an end sideways to move it. Double-click to split it
+// where you clicked; Split cuts it at the playhead (or in the middle). On a
+// touch screen only the picked note drags, so swipes still move the song.
+// ↑/↓, S, Delete, Esc; Ctrl/⌘+Z undoes.
+type NotePart = 'body' | 't0' | 't1';
+let selNote = -1; // index into current.notes, -1 for none
+let noteBarOpen = false;
+let noteHistory: Note[][] = []; // for undo, newest last
+let noteDrag: { id: number; i: number; part: NotePart; x0: number; y0: number; midi: number; rowH: number; touch: boolean; moved: boolean; before: Note[] } | null = null;
+const noteBar = $('notebar');
+
+/** The note under the pointer and which part of it, or null. Matches drawRoll. */
+function noteHit(e: MouseEvent, touch: boolean): { i: number; part: NotePart; t: number } | null {
+  if (!current || hideMelody || !showNotes || practice.active) return null;
+  const r = roll.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  if (x < GUTTER) return null;
+  const h = roll.clientHeight, rowH = h / (view.hi - view.lo + 1);
+  const pxs = 1 / secPerPx();
+  const t = rollStart(now()) + (x - GUTTER) / pxs;
+  const midi = view.lo - 0.5 + (h - y) / rowH;
+  const i = noteAt(current.notes, t, midi, (touch ? 12 : 3) / pxs, Math.max(0.5, (touch ? 16 : 6) / rowH));
+  if (i < 0) return null;
+  const n = current.notes[i];
+  const edge = Math.min(touch ? 14 : 6, ((n.t1 - n.t0) * pxs) / 3) / pxs; // s
+  return { i, part: t < n.t0 + edge ? 't0' : t > n.t1 - edge ? 't1' : 'body', t };
+}
+
+function hoverCursor(e: PointerEvent) {
+  const hit = e.pointerType === 'mouse' ? noteHit(e, false) : null;
+  roll.style.cursor = !hit ? '' : hit.part === 'body' ? 'ns-resize' : 'ew-resize';
+}
+
+function playNote(n: Note, dur = Math.min(2, Math.max(0.3, n.t1 - n.t0))) {
+  audioSession(recorder.ready);
+  actx.resume();
+  piano.play(n.midi, dur);
+}
+
+function selectNote(i: number) {
+  selNote = i;
+  noteBarOpen = true;
+  showNote();
+  draw();
+}
+
+function closeNoteBar() {
+  if (!noteBarOpen && selNote < 0) return;
+  noteBarOpen = false;
+  selNote = -1;
+  piano.stop();
+  showNote();
+  draw();
+}
+
+function showNote() {
+  noteBar.hidden = !noteBarOpen;
+  const n = current?.notes[selNote];
+  $('noteLabel').textContent = n ? noteName(Math.round(n.midi)) : 'Deleted';
+  $('noteLen').textContent = n ? ` · ${(n.t1 - n.t0).toFixed(2)} s` : '';
+  for (const id of ['noteDown', 'noteUp', 'noteSplit', 'noteDel']) $<HTMLButtonElement>(id).disabled = !n;
+  $<HTMLButtonElement>('noteUndo').disabled = !noteHistory.length;
+}
+
+/** Makes `next` the song's notes, remembering `before` for undo, and saves. */
+async function commitNotes(next: Note[], before: Note[]) {
+  if (!current) return;
+  noteHistory.push(before);
+  if (noteHistory.length > 100) noteHistory.shift();
+  current.notes = next;
+  current.notesEdited = true;
+  showNote();
+  showPhrase();
+  draw();
+  await updateSong(current);
+}
+
+async function undoNotes() {
+  const prev = noteHistory.pop();
+  if (!current || !prev) return;
+  current.notes = prev;
+  if (selNote >= prev.length) selNote = -1;
+  showNote();
+  showPhrase();
+  draw();
+  await updateSong(current);
+}
+
+function nudgeNote(dir: number) {
+  const n = current?.notes[selNote];
+  if (!n) return;
+  const next = setPitch(current!.notes, selNote, Math.round(n.midi) + dir);
+  commitNotes(next, current!.notes);
+  playNote(next[selNote], 0.5);
+}
+
+/** Splits note i at t: by default the picked note, at the playhead if it's inside, else in the middle. */
+function splitNote(i = selNote, t?: number) {
+  const n = current?.notes[i];
+  if (!n) return;
+  const at = now();
+  t ??= at - n.t0 >= MIN_NOTE && n.t1 - at >= MIN_NOTE ? at : (n.t0 + n.t1) / 2;
+  const next = splitAt(current!.notes, i, t);
+  if (!next) return;
+  selNote = i;
+  noteBarOpen = true;
+  commitNotes(next, current!.notes);
+}
+
+function deleteNote() {
+  if (!current?.notes[selNote]) return;
+  const before = current.notes, i = selNote;
+  selNote = -1; // the bar stays open, so Undo is still there
+  commitNotes(removeNote(before, i), before);
+}
+
+function startNoteDrag(e: PointerEvent, hit: { i: number; part: NotePart }) {
+  const n = current!.notes[hit.i];
+  noteDrag = {
+    id: e.pointerId, i: hit.i, part: hit.part, x0: e.clientX, y0: e.clientY, midi: Math.round(n.midi),
+    rowH: roll.clientHeight / (view.hi - view.lo + 1), touch: e.pointerType === 'touch', moved: false, before: current!.notes,
+  };
+  roll.setPointerCapture(e.pointerId);
+  selectNote(hit.i);
+  if (hit.part === 'body') playNote(n);
+}
+
+function moveNoteDrag(e: PointerEvent) {
+  const d = noteDrag!;
+  if (!current) return;
+  if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < (d.touch ? SLOP : 3)) return;
+  d.moved = true;
+  if (d.part === 'body') {
+    const m = d.midi + Math.round((d.y0 - e.clientY) / d.rowH);
+    const shown = Math.round(current.notes[d.i].midi);
+    // Back on its own row: the note as it was (a slide stays a slide).
+    current.notes = m === d.midi ? d.before : setPitch(d.before, d.i, m);
+    if (m !== shown) playNote(current.notes[d.i], 0.4);
+  } else {
+    current.notes = moveEdge(d.before, d.i, d.part, rollTime(e.clientX, rollStart(now())), current.duration);
+  }
+  showNote();
+  draw();
+}
+
+function endNoteDrag(cancelled: boolean) {
+  const d = noteDrag!;
+  noteDrag = null;
+  skipClickUntil = performance.now() + 400; // the press already picked and played it
+  if (!current) return;
+  if (cancelled || current.notes === d.before) { current.notes = d.before; showNote(); draw(); return; }
+  commitNotes(current.notes, d.before);
+}
+
+for (const [id, fn] of [
+  ['noteDown', () => nudgeNote(-1)], ['noteUp', () => nudgeNote(1)], ['noteSplit', () => splitNote()],
+  ['noteDel', deleteNote], ['noteUndo', undoNotes], ['noteClose', closeNoteBar],
+] as const) $(id).onclick = fn;
 
 async function makePhrase(a: number, b: number, snap: boolean) {
   if (!current) return;

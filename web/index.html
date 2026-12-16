@@ -164,7 +164,17 @@
   html.phone #time { display:block; min-width:0; font-size:13px; }
   html.phone #overview { height:40px; margin:0; border-radius:10px; }
   html.phone #lane { height:30px; margin:0; border-radius:10px; }
-  .rollwrap { flex:1 1 0; min-height:0; position:relative; }
+  .rollwrap { position:relative; }
+  html.phone .rollwrap { flex:1 1 0; min-height:0; }
+  #notebar { position:absolute; left:52px; bottom:8px; z-index:1; display:flex; align-items:center; gap:6px; padding:5px 6px 5px 12px; border-radius:10px;
+    background:rgba(26,29,34,.92); border:1px solid var(--line); font-size:13px; touch-action:manipulation; }
+  #notebar[hidden] { display:none; }
+  #notebar .nl { min-width:84px; font-variant-numeric:tabular-nums; }
+  #notebar button { padding:4px 10px; }
+  html.phone #notebar { left:8px; right:8px; bottom:8px; gap:4px; padding:4px 4px 4px 10px; }
+  html.phone #notebar .nl { flex:1; min-width:0; white-space:nowrap; }
+  html.phone #noteLen { display:none; }
+  html.phone #notebar button { min-width:40px; height:40px; padding:0 8px; }
   html.phone #roll { position:absolute; inset:0; height:100%; touch-action:none; border-radius:12px; }
   .pphrase { display:grid; grid-template-columns:48px minmax(0,1fr) 48px; align-items:center; gap:8px; }
   .pphrase > button { height:44px; padding:0; border-radius:12px; font-size:15px; }
@@ -306,7 +316,16 @@
         <button id="tempoHalf" title="Half the tempo">½×</button><button id="tempoDouble" title="Double the tempo">2×</button>
         <button id="tap" title="Tap on the beat while playing (T)">Tap</button>
       </div>
-      <canvas id="roll"></canvas>
+      <div class="rollwrap"><canvas id="roll"></canvas>
+        <div id="notebar" hidden>
+          <span class="nl"><b id="noteLabel"></b><span id="noteLen"></span></span>
+          <button id="noteDown" title="Down a semitone (↓)">▼</button><button id="noteUp" title="Up a semitone (↑)">▲</button>
+          <button id="noteSplit" title="Split at the playhead, or in the middle (S). Or double-click the note where you want it split.">Split</button>
+          <button id="noteDel" title="Delete this note (Delete)">Delete</button>
+          <button id="noteUndo" title="Undo the last note edit (Ctrl/⌘+Z)">Undo</button>
+          <button id="noteClose" title="Done (Esc)">✕</button>
+        </div>
+      </div>
       <div class="card" id="practice">
         <div class="prow">
           <button id="prevPhrase" title="Previous phrase ([)">◀</button>
