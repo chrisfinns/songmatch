@@ -7,7 +7,7 @@ import { extname, join, normalize } from 'node:path';
 
 const PORT = Number(process.env.PORT) || 5173;
 const ROOT = 'dist';
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.json': 'application/json', '.map': 'application/json', '.onnx': 'application/octet-stream' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.json': 'application/json', '.map': 'application/json', '.onnx': 'application/octet-stream', '.mp3': 'audio/mpeg' };
 
 // Auto-update: every 15 s, fast-forward to what's been pushed to this branch
 // and rebuild. The page polls /__version and offers a reload. Off with NO_PULL=1.

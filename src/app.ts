@@ -481,6 +481,11 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   $<HTMLSelectElement>('sensitivity').value = meta.analysis?.sensitivity ?? DEFAULT_SENSITIVITY;
   view = fitView(rollStart(0), true) ?? view;
   preparePlayer();
+  // The piano samples for this song's range, once the stems are in, so a click on a note plays at once.
+  if (meta.notes.length) {
+    const keys = meta.notes.map((n) => Math.round(n.midi));
+    setTimeout(() => piano.preload(Math.min(...keys) - 2, Math.max(...keys) + 2), 1000);
+  }
   if (meta.tempo === undefined) requestTempo(meta, i);
   if (!meta.phrases) { meta.phrases = detectPhrases(meta.notes, meta.tempo ?? null); updateSong(meta); }
   selected = meta.phrases[0]?.id ?? null;
@@ -1728,10 +1733,11 @@ function hoverCursor(e: PointerEvent) {
   roll.style.cursor = !hit ? '' : hit.part === 'body' ? 'ns-resize' : 'ew-resize';
 }
 
-function playNote(n: Note, dur = Math.min(2, Math.max(0.3, n.t1 - n.t0))) {
+/** Plays a note on the piano, the key held for the note's length: at least 3 s so it rings out, at most 6 s. */
+function playNote(n: Note) {
   audioSession(recorder.ready);
   actx.resume();
-  piano.play(n.midi, dur);
+  piano.play(n.midi, Math.min(6, Math.max(3, n.t1 - n.t0)));
 }
 
 function selectNote(i: number) {
@@ -1788,7 +1794,7 @@ function nudgeNote(dir: number) {
   if (!n) return;
   const next = setPitch(current!.notes, selNote, Math.round(n.midi) + dir);
   commitNotes(next, current!.notes);
-  playNote(next[selNote], 0.5);
+  playNote(next[selNote]);
 }
 
 /** Splits note i at t: by default the picked note, at the playhead if it's inside, else in the middle. */
@@ -1832,7 +1838,7 @@ function moveNoteDrag(e: PointerEvent) {
     const shown = Math.round(current.notes[d.i].midi);
     // Back on its own row: the note as it was (a slide stays a slide).
     current.notes = m === d.midi ? d.before : setPitch(d.before, d.i, m);
-    if (m !== shown) playNote(current.notes[d.i], 0.4);
+    if (m !== shown) playNote(current.notes[d.i]);
   } else {
     current.notes = moveEdge(d.before, d.i, d.part, rollTime(e.clientX, rollStart(now())), current.duration);
   }
