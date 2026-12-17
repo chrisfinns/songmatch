@@ -82,7 +82,7 @@ IndexedDB `songmatch`: `songs` (title, length, pitch track, notes) and `audio`
 - **Hide melody (H)**: target notes are hidden, but your own pitch line still shows, coloured **green** on pitch, **yellow** within a semitone, **red** off, **grey** where there's no note. It draws live while you sing.
 - **Make your own phrase**: drag across the piano roll (snaps to beats; hold Alt for no snap). Overlapped phrases are trimmed. Delete removes the selected one.
 - **Phone view** (`src/phone.ts`): phones get an app-style layout of the same controls. A songs screen, then a full-screen song screen that never scrolls or zooms: waveform, phrase strip, piano roll with a Hide melody toggle, phrase bar, and Play / Loop / Practice / Take at the bottom. Everything else is under ⚙. `?view=full` or `?view=phone` switches and is remembered.
-- **On a phone**: swipe sideways on the piano roll to move through the song (flick to coast), swipe up/down to scroll the page, press and hold then drag to make a phrase, pinch to zoom. Drag along the waveform to scrub. A sideways swipe never makes a phrase.
+- **On a phone**: swipe sideways on the piano roll to move through the song (flick to coast), swipe up/down to scroll the page, press and hold then drag to make a phrase (drag to the left or right edge and the roll scrolls, for a phrase longer than the screen), pinch to zoom. Drag along the waveform to scrub. A sideways swipe never makes a phrase.
 - **Loop (O)**: loop the selected phrase with its pre-roll, just listening.
 - **Hear last take (L)**: your take alone, or against the original vocal panned left/right or centred, with or without the instrumental; optionally after every take.
 - Phrase lane: grey = not tried, red = needs practice, green = 3 passes (80%+) in a row.

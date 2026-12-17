@@ -1510,7 +1510,8 @@ overview.addEventListener('pointercancel', () => {
 // "Editing notes" below for dragging and splitting them).
 //   Mouse / pen: drag across it to make a phrase (snapped to beats; Alt: no snap).
 //   Touch: swipe sideways to move through the song (flick to coast); press and
-//   hold, then drag, to make a phrase; pinch to zoom. Up-and-down swipes are
+//   hold, then drag, to make a phrase; pinch to zoom. Either way a phrase drag
+//   near the left or right edge scrolls the roll. Up-and-down swipes are
 //   left to the page (touch-action: pan-y), so it still scrolls.
 const SLOP = 8; // px a touch may wander before it counts as a move
 const HOLD_MS = 380; // press this long without moving to start a phrase
@@ -1520,8 +1521,41 @@ const secPerPx = () => windowSec / Math.max(1, roll.clientWidth - GUTTER);
 const clampTime = (t: number) => Math.max(0, Math.min(current?.duration ?? 0, t));
 const rollTime = (clientX: number, viewStart: number) => {
   const r = roll.getBoundingClientRect();
-  return viewStart + (Math.max(GUTTER, clientX - r.left) - GUTTER) * secPerPx();
+  return viewStart + (Math.max(GUTTER, Math.min(r.width, clientX - r.left)) - GUTTER) * secPerPx();
 };
+
+// Dragging out a phrase near either end of the roll scrolls it that way, faster the
+// closer to the edge (or past it, with a mouse), so a phrase can be longer than the
+// screen. Only towards where the drag is heading, so a press near an edge stays put.
+const EDGE = 48; // px
+let edgeX = 0, edgeRaf = 0, edgeLast = 0;
+function edgeDepth(clientX: number) { // -1…1: how far into the left / right edge, 0 outside
+  if (!rollDrag) return 0;
+  const r = roll.getBoundingClientRect();
+  const x = clientX - r.left;
+  if (x < GUTTER + EDGE && clientX < rollDrag.x0 - SLOP) return -Math.min(1, (GUTTER + EDGE - x) / EDGE);
+  if (x > r.width - EDGE && clientX > rollDrag.x0 + SLOP) return Math.min(1, (x - r.width + EDGE) / EDGE);
+  return 0;
+}
+function edgeScroll(clientX: number) {
+  edgeX = clientX;
+  if (edgeRaf || !edgeDepth(clientX)) return;
+  edgeLast = performance.now();
+  edgeRaf = requestAnimationFrame(edgeStep);
+}
+function edgeStep(t: number) {
+  const d = rollDrag?.moved && current ? edgeDepth(edgeX) : 0;
+  if (!d) { edgeRaf = 0; return; }
+  const dt = Math.min(50, t - edgeLast) / 1000;
+  edgeLast = t;
+  // Up to one screen a second, gently at first. The roll follows the playhead.
+  const start = Math.max(0, rollStart(now()) + d * Math.abs(d) * windowSec * dt);
+  if (start > 0 || rollStart(now()) > 0) offset = clampTime(start + windowSec * LEAD); // at the very start, leave the playhead be
+  rollDrag!.viewStart = rollStart(now());
+  rollDrag!.b = clampTime(rollTime(edgeX, rollDrag!.viewStart));
+  draw();
+  edgeRaf = requestAnimationFrame(edgeStep);
+}
 
 roll.addEventListener('pointerdown', (e) => {
   if (!current || noteDrag) return;
@@ -1533,7 +1567,7 @@ roll.addEventListener('pointerdown', (e) => {
   if (touch) return touchDown(e);
   if (e.button !== 0 || e.clientX - roll.getBoundingClientRect().left < GUTTER) return;
   const viewStart = rollStart(now());
-  const t = rollTime(e.clientX, viewStart);
+  const t = clampTime(rollTime(e.clientX, viewStart));
   rollDrag = { a: t, b: t, x0: e.clientX, moved: false, viewStart };
   roll.setPointerCapture(e.pointerId);
 });
@@ -1548,7 +1582,7 @@ roll.addEventListener('pointermove', (e) => {
     stopHearing();
     rollDrag.viewStart = rollStart(now());
   }
-  if (rollDrag.moved) { rollDrag.b = rollTime(e.clientX, rollDrag.viewStart); draw(); }
+  if (rollDrag.moved) { rollDrag.b = clampTime(rollTime(e.clientX, rollDrag.viewStart)); edgeScroll(e.clientX); draw(); }
 });
 roll.addEventListener('pointerup', (e) => {
   if (noteDrag) { if (e.pointerId === noteDrag.id) endNoteDrag(false); return; }
@@ -1617,7 +1651,7 @@ function touchDown(e: PointerEvent) {
     if (playing) pause();
     stopHearing();
     const viewStart = rollStart(now());
-    const t = rollTime(swipe.x0, viewStart);
+    const t = clampTime(rollTime(swipe.x0, viewStart));
     rollDrag = { a: t, b: t, x0: swipe.x0, moved: true, viewStart };
     navigator.vibrate?.(12);
     draw();
@@ -1655,7 +1689,8 @@ function touchMove(e: PointerEvent) {
     swipe.lastT = t;
     draw();
   } else if (touchMode === 'phrase' && rollDrag) {
-    rollDrag.b = rollTime(e.clientX, rollDrag.viewStart);
+    rollDrag.b = clampTime(rollTime(e.clientX, rollDrag.viewStart));
+    edgeScroll(e.clientX);
     draw();
   }
 }
