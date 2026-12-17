@@ -434,6 +434,10 @@ document.addEventListener('keydown', (e) => {
   }
   if (!current || ['INPUT', 'SELECT'].includes((e.target as HTMLElement).tagName)) return;
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); undoNotes(); return; }
+  if (e.shiftKey && (e.code === 'ArrowLeft' || e.code === 'ArrowRight') && notesEditable()) {
+    e.preventDefault();
+    return stepNote(e.code === 'ArrowRight' ? 1 : -1);
+  }
   if (noteBarOpen) {
     if (e.key === 'Escape') return closeNoteBar();
     if (selNote >= 0 && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) { e.preventDefault(); return nudgeNote(e.code === 'ArrowUp' ? 1 : -1); }
@@ -1726,7 +1730,7 @@ roll.addEventListener('gesturestart', (e) => e.preventDefault()); // Safari's ow
 // split) the meeting point slides. Double-click to split where you clicked;
 // Split cuts at the playhead (or in the middle). On a touch screen only the
 // picked note drags, so swipes still move the song.
-// ↑/↓, S, Delete, Esc; Ctrl/⌘+Z undoes.
+// ↑/↓, S, Delete, Esc; Ctrl/⌘+Z undoes. Shift+←/→ picks and plays the previous/next note.
 type NotePart = 'body' | 't0' | 't1';
 let selNote = -1; // index into current.notes, -1 for none
 let noteBarOpen = false;
@@ -1788,6 +1792,25 @@ soundSel.onchange = () => {
   preloadPiano();
   playNote(current?.notes[selNote] ?? { t0: 0, t1: 0, midi: 60 });
 };
+
+const notesEditable = () => !!current?.notes.length && !hideMelody && showNotes && !practice.active;
+
+/** Picks and plays the next (1) or previous (-1) note. With none picked, starts from the
+ *  playhead. Stopped, the song moves to the note when it's off screen. */
+function stepNote(dir: 1 | -1) {
+  const notes = current!.notes;
+  let i: number;
+  if (notes[selNote]) i = Math.max(0, Math.min(notes.length - 1, selNote + dir));
+  else {
+    const t = now();
+    i = dir > 0 ? notes.findIndex((n) => n.t1 > t) : notes.findLastIndex((n) => n.t0 < t);
+    if (i < 0) i = dir > 0 ? notes.length - 1 : 0;
+  }
+  selectNote(i);
+  playNote(notes[i]);
+  const n = notes[i], start = rollStart(now());
+  if (!playing && (n.t0 < start || n.t1 > start + windowSec)) seek(n.t0);
+}
 
 function selectNote(i: number) {
   selNote = i;
