@@ -1,6 +1,6 @@
 // Bundles the app into dist/ (what Vercel serves). No framework, just esbuild.
 import { build } from 'esbuild';
-import { cpSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { writeStretch } from './stretch.mjs';
 
 rmSync('dist', { recursive: true, force: true });
@@ -18,11 +18,14 @@ await build({
 
 cpSync('web', 'dist', { recursive: true });
 
-// onnxruntime-web loads its .wasm/.mjs at runtime from dist/ort/.
+// onnxruntime-web loads its .wasm/.mjs at runtime from dist/ort/. The package
+// ships several builds (~61 MB); copy only the ones the bundled worker names
+// (the JSEP pair, ~24 MB), so every deploy doesn't carry the unused ones.
 const ortDist = 'node_modules/onnxruntime-web/dist';
-for (const f of readdirSync(ortDist)) {
-  if (/^ort-wasm.*\.(wasm|mjs)$/.test(f)) cpSync(`${ortDist}/${f}`, `dist/ort/${f}`);
-}
+const worker = readFileSync('dist/split-worker.js', 'utf8');
+const ortFiles = readdirSync(ortDist).filter((f) => /^ort-wasm.*\.(wasm|mjs)$/.test(f) && worker.includes(f));
+if (!ortFiles.some((f) => f.endsWith('.wasm'))) throw new Error('split-worker.js names no onnxruntime .wasm file');
+for (const f of ortFiles) cpSync(`${ortDist}/${f}`, `dist/ort/${f}`);
 
 // The time-stretcher for slowed-down playback, loaded only when it's used.
 writeStretch('dist/signalsmith-stretch.mjs');
