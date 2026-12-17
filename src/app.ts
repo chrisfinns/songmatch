@@ -434,13 +434,10 @@ document.addEventListener('keydown', (e) => {
   }
   if (!current || ['INPUT', 'SELECT'].includes((e.target as HTMLElement).tagName)) return;
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); undoNotes(); return; }
-  if (e.shiftKey && (e.code === 'ArrowLeft' || e.code === 'ArrowRight') && notesEditable()) {
-    e.preventDefault();
-    return stepNote(e.code === 'ArrowRight' ? 1 : -1);
-  }
   if (noteBarOpen) {
     if (e.key === 'Escape') return closeNoteBar();
     if (selNote >= 0 && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) { e.preventDefault(); return nudgeNote(e.code === 'ArrowUp' ? 1 : -1); }
+    if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && notesEditable()) { e.preventDefault(); return stepNote(e.code === 'ArrowRight' ? 1 : -1); }
     if (e.key === 'Delete' || e.key === 'Backspace') return deleteNote(); // never the phrase while the note bar is up
     if (selNote >= 0 && (e.key === 's' || e.key === 'S')) return splitNote();
   }
@@ -1730,7 +1727,7 @@ roll.addEventListener('gesturestart', (e) => e.preventDefault()); // Safari's ow
 // split) the meeting point slides. Double-click to split where you clicked;
 // Split cuts at the playhead (or in the middle). On a touch screen only the
 // picked note drags, so swipes still move the song.
-// ↑/↓, S, Delete, Esc; Ctrl/⌘+Z undoes. Shift+←/→ picks and plays the previous/next note.
+// ↑/↓, S, Delete, Esc; Ctrl/⌘+Z undoes. With the bar open, ←/→ pick and play the previous/next note.
 type NotePart = 'body' | 't0' | 't1';
 let selNote = -1; // index into current.notes, -1 for none
 let noteBarOpen = false;
