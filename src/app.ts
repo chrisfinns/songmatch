@@ -5,9 +5,13 @@ import { PitchDetector } from './melody/pitch.js';
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
 import { MIN_NOTE, moveEdge, moveNote, noteAt, removeNote, setPitch, splitAt } from './melody/edit.ts';
 import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
-import { foldDist, gradeLine, LEVELS, SLIDE_DEFAULT, slideMask, type Level, type LineGrade, type Strictness } from './practice/grade.ts';
+import {
+  foldDist, gradeLine, gradeNotes, LEVELS, NOTE_HIT, noteLine, SLIDE_DEFAULT, slideMask,
+  type Level, type LineGrade, type NotesGrade, type Strictness,
+} from './practice/grade.ts';
 import { detectPhrases, MASTERED, notesIn, PASS, record, status as statusOf, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
+import { eventsBetween, runEnd, type Run } from './playback/notes.ts';
 import { Piano, type PianoSound } from './playback/piano.ts';
 import { StemPlayer } from './playback/player.ts';
 import {
@@ -271,6 +275,16 @@ gains.vocals.connect(master);
 gains.instrumental.connect(master);
 master.connect(actx.destination);
 const piano = new Piano(actx, master); // clicking a note plays it
+// Piano mode: the notes of the piano roll, played on the piano in place of the
+// vocal. Its own piano (sharing the samples), so it has a fader and a pan.
+const pianoPan = new StereoPannerNode(actx);
+const pianoGain = actx.createGain();
+pianoPan.connect(pianoGain).connect(master);
+const linePiano = new Piano(actx, pianoPan, 'piano/', piano);
+let pianoMode = localStorage.getItem('songmatch-pianomode') === '1';
+/** What you sing to and are graded on: the vocal's pitch line, or (Piano mode) the notes. */
+type Target = 'line' | 'notes';
+const target = (): Target => (pianoMode ? 'notes' : 'line');
 
 // iPhone: Web Audio is "ambient" there by default, so the silent switch mutes
 // the song. Ask for playback instead, and play-and-record once the mic is open.
@@ -281,8 +295,8 @@ function audioSession(record: boolean) {
 }
 
 // Fader levels, 0–1.5 (1 = as split), remembered between visits.
-type Levels = { vocals: number; instrumental: number; master: number };
-const levels: Levels = { vocals: 1, instrumental: 1, master: 0.8, ...JSON.parse(localStorage.getItem('songmatch-levels') || '{}') };
+type Levels = { vocals: number; instrumental: number; master: number; piano: number };
+const levels: Levels = { vocals: 1, instrumental: 1, master: 0.8, piano: 1, ...JSON.parse(localStorage.getItem('songmatch-levels') || '{}') };
 let mode: Mode = 'mix';
 let playing = false;
 let offset = 0; // song time when paused, or when playback started
@@ -314,18 +328,51 @@ const now = () => {
 function applyMode() {
   const set = (g: GainNode, v: number) => g.gain.setTargetAtTime(v, actx.currentTime, 0.015); // no clicks
   const perSeg = practice.active || hearing;
-  set(gains.vocals, perSeg ? 1 : mode === 'instrumental' ? 0 : levels.vocals);
+  // In Piano mode the piano stands in for the vocal, and the Vocal button plays it alone.
+  set(gains.vocals, perSeg ? 1 : mode === 'instrumental' || pianoMode ? 0 : levels.vocals);
+  set(pianoGain, perSeg ? 1 : mode === 'instrumental' ? 0 : levels.piano);
   set(gains.instrumental, perSeg ? 1 : mode === 'vocals' ? 0 : levels.instrumental);
   set(master, levels.master);
   localStorage.setItem('songmatch-levels', JSON.stringify(levels));
   document.querySelectorAll<HTMLButtonElement>('#mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
 }
 
-// Sources outside the player: your take, when you hear it back.
+// Sources outside the player: your take, when you hear it back, and the notes in Piano mode.
 const sources: AudioBufferSourceNode[] = [];
 function stopSources() {
   player.stop();
+  stopNotes();
   for (const s of sources.splice(0)) try { s.stop(); } catch {}
+}
+
+// Piano mode plays the notes alongside the stems: each run (a stretch of
+// playback, timed like the player's) feeds its notes to the piano a little
+// ahead, so edits to the notes are heard as the song plays.
+const LOOKAHEAD = 0.3; // s
+let runs: (Run & { done: number })[] = [];
+let notesTimer = 0;
+function playNotes(run: Run) {
+  if (!(run.level > 0)) return;
+  runs.push({ ...run, done: run.when });
+  notesTick();
+  notesTimer ||= window.setInterval(notesTick, 50);
+}
+function notesTick() {
+  if (!current) return stopNotes();
+  const until = actx.currentTime + LOOKAHEAD;
+  for (const r of runs) {
+    if (until <= r.done) continue;
+    for (const e of eventsBetween(current.notes, r, r.done, until)) linePiano.schedule(e.midi, e.when, e.hold, e.level);
+    r.done = until;
+  }
+  runs = runs.filter((r) => runEnd(r) > actx.currentTime);
+  if (!runs.length) { clearInterval(notesTimer); notesTimer = 0; }
+}
+function stopNotes() {
+  runs = [];
+  clearInterval(notesTimer);
+  notesTimer = 0;
+  linePiano.stop();
 }
 
 function play() {
@@ -343,6 +390,7 @@ function play() {
     loop: loopRange ?? undefined,
     onEnd: () => { if (playing) { offset = current!.duration; pause(); } },
   });
+  if (pianoMode) playNotes({ when, from: offset, to: current.duration, rate: player.speed, loop: loopRange ?? undefined, level: 1 });
   startedAt = when;
   playing = true;
   $('play').textContent = 'Pause';
@@ -368,7 +416,7 @@ $('play').onclick = () => (playing ? pause() : play());
 document.querySelectorAll<HTMLButtonElement>('#mode button').forEach((b) => {
   b.onclick = () => { mode = b.dataset.mode as Mode; applyMode(); };
 });
-for (const key of ['vocals', 'instrumental', 'master'] as (keyof Levels)[]) {
+for (const key of ['vocals', 'piano', 'instrumental', 'master'] as (keyof Levels)[]) {
   const input = $<HTMLInputElement>(`lvl-${key}`);
   const out = $(`lvl-${key}-out`);
   const show = () => (out.textContent = `${Math.round(levels[key] * 100)}%`);
@@ -446,6 +494,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.key === 'Delete' || e.key === 'Backspace') && !practice.active) deletePhrase();
   if (e.key === 't' || e.key === 'T') tap();
   if (e.key === 'h' || e.key === 'H') { hideBox.checked = !hideBox.checked; hideBox.onchange!(new Event('change')); }
+  if ((e.key === 'p' || e.key === 'P') && !e.ctrlKey && !e.metaKey && !e.altKey) setPianoMode(!pianoMode);
   if (e.key === '[') stepPhrase(-1);
   if (e.key === ']') stepPhrase(1);
   if (e.key === ',' || e.key === '.') {
@@ -459,7 +508,11 @@ document.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------- opening a song
 
 let peaks: Float32Array = new Float32Array(0); // max |vocal| per 10 ms
-let view = { lo: 55, hi: 67 }; // pitch rows shown (fractional while easing)
+let view = { lo: 55, hi: 67 }; // pitch rows shown (fractional while easing or scrolled)
+let fitRows = { lo: 55, hi: 67 }; // the rows that fit the notes in view, last time there were some
+// Semitones the rows are scrolled up (+) or down from fitting the notes: the wheel,
+// or on a phone a vertical swipe. A click or tap on the note names puts it back.
+let pitchOff = 0;
 
 async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   pause();
@@ -480,7 +533,9 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   player.setBuffers(buffers);
   peaks = computePeaks(v[0], v[1]);
   $<HTMLSelectElement>('sensitivity').value = meta.analysis?.sensitivity ?? DEFAULT_SENSITIVITY;
-  view = fitView(rollStart(0), true) ?? view;
+  pitchOff = 0;
+  if (meta.notes.length) fitView(meta.notes[0].t0, true); // until there are notes in view, fit the first ones
+  view = fitView(rollStart(0), true);
   preparePlayer();
   setTimeout(preloadPiano, 1000); // once the stems are in
   if (meta.tempo === undefined) requestTempo(meta, i);
@@ -622,7 +677,40 @@ let hideMelody = localStorage.getItem('songmatch-hide') === '1';
 let showNotes = localStorage.getItem('songmatch-notes') !== '0';
 const notesBox = $<HTMLInputElement>('showNotes');
 notesBox.checked = showNotes;
-notesBox.onchange = () => { showNotes = notesBox.checked; localStorage.setItem('songmatch-notes', showNotes ? '1' : '0'); if (!showNotes) closeNoteBar(); draw(); };
+notesBox.onchange = () => { showNotes = notesBox.checked; localStorage.setItem('songmatch-notes', showNotes ? '1' : '0'); if (!notesShown()) closeNoteBar(); draw(); };
+/** The notes are drawn (and can be picked): in Piano mode they're what you sing, so always, unless the melody is hidden. */
+const notesShown = () => !hideMelody && (showNotes || pianoMode);
+
+// Piano mode (P): hear the notes on the piano instead of the vocal, and be graded
+// on hitting them rather than on the pitch line. Remembered.
+const pianoBox = $<HTMLInputElement>('pianoMode');
+pianoBox.onchange = () => setPianoMode(pianoBox.checked);
+function showPianoMode() {
+  pianoBox.checked = pianoMode;
+  document.documentElement.classList.toggle('piano-mode', pianoMode);
+  const solo = document.querySelector<HTMLButtonElement>('#mode button[data-mode=vocals]')!;
+  solo.textContent = pianoMode ? 'Piano' : 'Vocal';
+  solo.title = pianoMode ? 'The notes on the piano, without the instrumental' : 'The vocal alone';
+  $('lvl-vocals-row').hidden = pianoMode;
+  $('lvl-piano-row').hidden = !pianoMode;
+  $('guideWhat').textContent = pianoMode ? 'piano' : 'vocal';
+  notesBox.disabled = pianoMode;
+  notesBox.checked = showNotes || pianoMode;
+}
+function setPianoMode(on: boolean) {
+  if (on === pianoMode) return;
+  pianoMode = on;
+  localStorage.setItem('songmatch-pianomode', on ? '1' : '0');
+  showPianoMode();
+  if (on) preloadPiano();
+  if (!notesShown()) closeNoteBar();
+  applyMode();
+  // Whatever is playing switches over now.
+  if (practice.active) { stopPractice(); startPractice(); }
+  else if (hearing) stopHearing();
+  else if (playing) { offset = now(); play(); }
+  draw();
+}
 const hideBox = $<HTMLInputElement>('hideMelody');
 hideBox.checked = hideMelody;
 hideBox.onchange = () => { hideMelody = hideBox.checked; localStorage.setItem('songmatch-hide', hideMelody ? '1' : '0'); if (hideMelody) closeNoteBar(); draw(); };
@@ -811,47 +899,67 @@ showGrading(false);
 //
 // One rep: [pre-roll + phrase, with the vocal] → count-in clicks →
 // [pre-roll + phrase, instrumental only] while the mic records → grade.
-// Then again, until you stop.
+// Then again, until you stop. In Piano mode the notes on the piano stand in for
+// the vocal, and the take is graded on the notes.
 
 const recorder = new Recorder(actx);
 type Seg = { ctx0: number; ctx1: number; song0: number; rate: number };
-const practice = { active: false, segs: [] as Seg[], timers: [] as number[], rep: 0, hold: 0 };
-let lastTake: { phraseId: string; start: number; rate: number; hop: number; pitch: Float32Array; grade: LineGrade; audio: Float32Array; gain: number } | null = null;
+// session: bumped each time practice starts, so a take still being scored from before is dropped.
+const practice = { active: false, segs: [] as Seg[], timers: [] as number[], rep: 0, hold: 0, session: 0 };
+let lastTake: {
+  phraseId: string; start: number; rate: number; hop: number; pitch: Float32Array; audio: Float32Array; gain: number;
+  vs: Target; grade: LineGrade;
+  /** Graded on the notes: each note's credit, keyed by noteKey (an edited note loses its colour). */
+  noteCredit?: Map<string, number>;
+} | null = null;
+const noteKey = (n: { t0: number; t1: number; midi: number }) => `${n.t0}|${n.t1}|${Math.round(n.midi)}`;
 let hearing = false;
 // Live pitch while you sing: song-time points, drawn green on pitch, red off.
 type LivePt = { t: number; midi: number };
-const live = { on: false, ctxStart: 0, songStart: 0, rate: 1, phraseId: '', pts: [] as LivePt[], lastAt: 0 };
+const live = { on: false, ctxStart: 0, songStart: 0, rate: 1, phraseId: '', vs: 'line' as Target, pts: [] as LivePt[], lastAt: 0 };
 const LIVE_SIZE = 2048;
 const liveDet = new PitchDetector(actx.sampleRate, LIVE_SIZE, { minFreq: 65, maxFreq: 1100, threshold: 0.15 });
 
-/** Distance in semitones from the melody's pitch line around song time t,
- *  ignoring octave (a low voice singing a high melody still matches); null =
- *  the singer is silent there. ±250 ms of slack, as in grading. */
+/** What you're matched against, per frame: the pitch line, or the notes as one (cached per edit). */
+let notesLineFor: Note[] | null = null;
+let notesLine: Float32Array = new Float32Array(0);
+function targetLine(vs: Target): Float32Array {
+  const { pitch, notes, hop } = current!;
+  if (vs === 'line') return pitch;
+  if (notesLineFor !== notes) { notesLine = noteLine(notes, hop, pitch.length); notesLineFor = notes; }
+  return notesLine;
+}
+
+/** Distance in semitones from the target (the melody's pitch line, or the notes)
+ *  around song time t, ignoring octave (a low voice singing a high melody still
+ *  matches); null = nothing to sing there. Timing slack as in grading. */
 const level = (): Level => grading;
-function offTarget(t: number, midi: number): number | null {
+function offTarget(t: number, midi: number, vs: Target): number | null {
   if (!current) return null;
-  const { pitch, hop } = current;
+  const line = targetLine(vs), hop = current.hop;
   const LINE_SLACK = level().slack;
   let best: number | null = null;
-  for (let k = Math.max(0, Math.floor((t - LINE_SLACK) / hop)); k <= Math.min(pitch.length - 1, (t + LINE_SLACK) / hop); k++) {
-    if (Number.isNaN(pitch[k])) continue;
-    const d = foldDist(midi, pitch[k]);
+  for (let k = Math.max(0, Math.floor((t - LINE_SLACK) / hop)); k <= Math.min(line.length - 1, (t + LINE_SLACK) / hop); k++) {
+    if (Number.isNaN(line[k])) continue;
+    const d = foldDist(midi, line[k]);
     if (best === null || d < best) best = d;
   }
   return best;
 }
 // Where the melody slides between notes (not graded), cached per song and setting.
+// The notes have no slides: they step from key to key.
 let slidesFor: [Float32Array, number] | null = null;
-let slides = new Uint8Array(0);
-function inSlide(t: number): boolean {
+let slides: Uint8Array = new Uint8Array(0);
+function inSlide(t: number, vs: Target): boolean {
+  if (vs === 'notes') return false;
   const { pitch, hop } = current!;
   const s = grading.slide ?? SLIDE_DEFAULT;
   if (!slidesFor || slidesFor[0] !== pitch || slidesFor[1] !== s) { slides = slideMask(pitch, hop, 0, pitch.length, s); slidesFor = [pitch, s]; }
   return !!slides[Math.round(t / hop)];
 }
-function matchColour(t: number, midi: number) {
-  const d = offTarget(t, midi);
-  if (d === null || inSlide(t)) return 'rgba(220,225,235,0.8)';
+function matchColour(t: number, midi: number, vs: Target) {
+  const d = offTarget(t, midi, vs);
+  if (d === null || inSlide(t, vs)) return 'rgba(220,225,235,0.8)';
   const L = level();
   return d <= L.full ? '#57f0a0' : d < L.zero ? '#ffc94d' : '#ff6464';
 }
@@ -879,9 +987,11 @@ function practiceTime() {
   return practice.hold;
 }
 
-/** Plays song time [from, from + dur) at ctx time `when`; returns when it ends. */
-function playSeg(when: number, from: number, dur: number, vocal: number, inst: number) {
-  const end = player.play(when, from, dur, { vocals: vocal, instrumental: inst });
+/** Plays song time [from, from + dur) at ctx time `when`, the melody (the vocal,
+ *  or in Piano mode the notes on the piano) at `melody`; returns when it ends. */
+function playSeg(when: number, from: number, dur: number, melody: number, inst: number, vs: Target) {
+  const end = player.play(when, from, dur, { vocals: vs === 'notes' ? 0 : melody, instrumental: inst });
+  if (vs === 'notes') playNotes({ when, from, to: from + dur, rate: player.speed, level: melody });
   practice.segs.push({ ctx0: when, ctx1: end, song0: from, rate: player.speed });
   return end;
 }
@@ -911,6 +1021,7 @@ async function startPractice() {
   if (looping) setLoop(false);
   if (!current || !buffers || !selectedPhrase()) return;
   pause();
+  const session = ++practice.session;
   try {
     audioSession(true);
     await actx.resume();
@@ -919,7 +1030,7 @@ async function startPractice() {
     pstatus(`Can't use the microphone: ${e?.message || e}. Allow it in the browser's site settings.`);
     return;
   }
-  if (!(await preparePlayer())) return;
+  if (!(await preparePlayer()) || session !== practice.session) return;
   closeNoteBar();
   practice.active = true;
   applyMode();
@@ -932,13 +1043,14 @@ async function startPractice() {
 function stopPractice() {
   if (!practice.active) return;
   practice.active = false;
+  practice.session++;
   practice.timers.forEach(clearTimeout);
   practice.timers = [];
   practice.segs = [];
   recorder.recording = false;
   live.on = false;
   hearing = false;
-  pans.vocals.pan.value = 0;
+  pans.vocals.pan.value = pianoPan.pan.value = 0;
   applyMode();
   stopSources();
   offset = practice.hold;
@@ -963,12 +1075,14 @@ function rep() {
   const from = Math.max(0, p.t0 - pre);
   const listenDur = p.t1 - from;
   const turnDur = p.t1 + 0.4 - from;
+  const vs = target(), session = practice.session;
+  const melody = vs === 'notes' ? levels.piano : levels.vocals;
 
   // Song times above; ctx times below, which run 1/speed as long when slowed down.
   const rate = player.speed;
   const T0 = actx.currentTime + Math.max(0.15, player.lead());
   practice.hold = from;
-  const listenEnd = playSeg(T0, from, listenDur, levels.vocals, levels.instrumental);
+  const listenEnd = playSeg(T0, from, listenDur, melody, levels.instrumental, vs);
   pstatus(rate === 1 ? 'Listen…' : `Listen… (${Math.round(rate * 100)}% speed)`);
 
   const beatCtx = P / rate;
@@ -978,9 +1092,9 @@ function rep() {
   const turn = clickStart + count * beatCtx;
   later(turn - 0.25, () => {
     recorder.begin();
-    Object.assign(live, { on: true, ctxStart: turn + heardDelay() + recorder.inputLatency, songStart: from, rate, phraseId: p.id, pts: [] });
+    Object.assign(live, { on: true, ctxStart: turn + heardDelay() + recorder.inputLatency, songStart: from, rate, phraseId: p.id, vs, pts: [] });
   });
-  const turnEnd = playSeg(turn, from, turnDur, guide * levels.vocals, levels.instrumental);
+  const turnEnd = playSeg(turn, from, turnDur, guide * melody, levels.instrumental, vs);
   later(turn + Math.max(0, (p.t0 - from) / rate - 0.2), () => { pstatus('Sing!', true); $('meterWrap').hidden = false; });
 
   const lat = heardDelay() + recorder.inputLatency; // you hear late, and the mic hears you late
@@ -993,30 +1107,36 @@ function rep() {
     const audio = recorder.end(windowStart, turnEnd + lat);
     pstatus('Scoring…');
     const id = `${p.id}:${++practice.rep}`;
-    takes.set(id, { phraseId: p.id, start: from, rate, audio: audio.slice() });
+    takes.set(id, { phraseId: p.id, start: from, rate, audio: audio.slice(), vs, session });
     analyser.postMessage({ type: 'take', id, audio, sampleRate: actx.sampleRate }, [audio.buffer]);
   });
 }
 
-const takes = new Map<string, { phraseId: string; start: number; rate: number; audio: Float32Array }>();
+const takes = new Map<string, { phraseId: string; start: number; rate: number; audio: Float32Array; vs: Target; session: number }>();
 
 async function onTake(m: { id: string; notes: Note[]; pitch: Float32Array; hop: number }) {
   const info = takes.get(m.id);
   takes.delete(m.id);
-  if (!info || !current || !practice.active) return;
+  if (!info || !current || !practice.active || info.session !== practice.session) return;
   const p = phrases().find((q) => q.id === info.phraseId);
   if (!p) return;
-  // Graded on the pitch line, not the note estimates. A take sung slowed down
-  // covers song time at `rate` per second, so its frames are that much shorter.
-  const hop = current.hop;
-  const grade = gradeLine(current.pitch, current.strength, hop, Math.floor(p.t0 / hop), Math.ceil(p.t1 / hop), m.pitch, m.hop * info.rate, info.start, level());
+  // Graded on the pitch line, or in Piano mode on the notes. A take sung slowed
+  // down covers song time at `rate` per second, so its frames are that much shorter.
+  const hop = current.hop, sungHop = m.hop * info.rate;
+  let grade: LineGrade, notes: NotesGrade | null = null;
+  if (info.vs === 'notes') grade = notes = gradeNotes(current.notes, hop, p.t0, p.t1, m.pitch, sungHop, info.start, level());
+  else grade = gradeLine(current.pitch, current.strength, hop, Math.floor(p.t0 / hop), Math.ceil(p.t1 / hop), m.pitch, sungHop, info.start, level());
   let peak = 0;
   for (const v of info.audio) peak = Math.max(peak, Math.abs(v));
-  lastTake = { phraseId: p.id, start: info.start, rate: info.rate, hop: m.hop * info.rate, pitch: m.pitch, grade, audio: info.audio, gain: peak > 0 ? Math.min(10, 0.7 / peak) : 1 };
+  lastTake = {
+    phraseId: p.id, start: info.start, rate: info.rate, hop: sungHop, pitch: m.pitch, audio: info.audio,
+    gain: peak > 0 ? Math.min(10, 0.7 / peak) : 1, vs: info.vs, grade,
+    noteCredit: notes ? new Map(notes.notes.map((r) => [noteKey(r), r.credit])) : undefined,
+  };
   $<HTMLButtonElement>('hearBtn').disabled = false;
   const updated = record(p, grade.score, grading.pass);
   await savePhrase(updated);
-  showResult(grade, updated, info.rate);
+  showResult(grade, updated, info.rate, notes);
 
   if (!practice.active) return;
   if (status(updated) === 'mastered' && $<HTMLInputElement>('autoNext').checked) {
@@ -1039,7 +1159,7 @@ function stopHearing() {
   hearTimers.splice(0).forEach(clearTimeout);
   stopSources();
   practice.segs = [];
-  pans.vocals.pan.value = 0;
+  pans.vocals.pan.value = pianoPan.pan.value = 0;
   applyMode();
 }
 
@@ -1064,16 +1184,20 @@ function hearTake(after?: () => void) {
   src.connect(new GainNode(actx, { gain: lt.gain })).connect(new StereoPannerNode(actx, { pan: pan[0] })).connect(master);
   src.start(T0);
   sources.push(src);
-  pans.vocals.pan.value = pan[1];
+  pans.vocals.pan.value = pianoPan.pan.value = pan[1];
+  // The original is what the take was graded on: the vocal, or the notes on the piano.
+  const orig = mode !== 'take';
   player.play(T0, lt.start, dur * lt.rate, {
-    vocals: mode !== 'take' ? levels.vocals : 0,
+    vocals: orig && lt.vs === 'line' ? levels.vocals : 0,
     instrumental: $<HTMLInputElement>('hearInst').checked ? levels.instrumental : 0,
   }, { rate: lt.rate });
+  if (orig && lt.vs === 'notes') playNotes({ when: T0, from: lt.start, to: lt.start + dur * lt.rate, rate: lt.rate, level: levels.piano });
   practice.segs.push({ ctx0: T0, ctx1: T0 + dur, song0: lt.start, rate: lt.rate });
   practice.hold = lt.start;
   hearing = true;
   applyMode();
-  pstatus(mode === 'take' ? 'Your take…' : mode === 'both' ? 'You + the original…' : `You (${mode === 'lr' ? 'left' : 'right'}) vs the original…`);
+  const what = lt.vs === 'notes' ? 'the piano' : 'the original';
+  pstatus(mode === 'take' ? 'Your take…' : mode === 'both' ? `You + ${what}…` : `You (${mode === 'lr' ? 'left' : 'right'}) vs ${what}…`);
   requestAnimationFrame(loop);
   const t = window.setTimeout(() => {
     stopHearing();
@@ -1083,15 +1207,17 @@ function hearTake(after?: () => void) {
 }
 $('hearBtn').onclick = () => hearTake();
 
-function showResult(g: LineGrade, p: Phrase, rate = 1) {
+function showResult(g: LineGrade, p: Phrase, rate = 1, ng: NotesGrade | null = null) {
   const pct = Math.round(g.score * 100);
   const pass = p.attempts[p.attempts.length - 1].pass;
   const st = status(p);
-  pstatus(`Score ${pct}% on pitch · ` + (st === 'mastered' ? 'Mastered!' : pass ? `${p.streak}/${grading.mastered} in a row` : 'again'));
+  pstatus(`Score ${pct}% ${ng ? 'on the notes' : 'on pitch'} · ` + (st === 'mastered' ? 'Mastered!' : pass ? `${p.streak}/${grading.mastered} in a row` : 'again'));
   const notes: string[] = [];
-  if (!g.sungAny) notes.push("Didn't hear you: check the mic and its level.");
+  if (ng && !ng.notes.length) notes.push('This phrase has no notes to sing.');
+  else if (!g.sungAny) notes.push("Didn't hear you: check the mic and its level.");
   else {
-    notes.push('Green on the line: you matched it. Red: you missed it.' + (g.skipped > 0.005 ? ' Blue: slides between notes, not graded.' : ''));
+    if (ng) notes.push(`${ng.hits} of ${ng.notes.length} notes hit. Green: hit. Amber: close. Red: missed.`);
+    else notes.push('Green on the line: you matched it. Red: you missed it.' + (g.skipped > 0.005 ? ' Blue: slides between notes, not graded.' : ''));
     // shift is in song time; slowed down, you were that much more out in real time.
     if (g.shift) notes.push(`You were ${Math.abs(g.shift / rate).toFixed(1)} s ${g.shift > 0 ? 'late' : 'early'} overall (allowed).`);
   }
@@ -1123,22 +1249,44 @@ function computePeaks(l: Int16Array, r: Int16Array) {
   return out;
 }
 
-/** Pitch rows that fit the notes in the visible window, at least an octave tall. */
+/** Pitch rows that fit the notes in the visible window, at least an octave tall,
+ *  then scrolled by pitchOff. With no notes in view, the last fit stays. */
 function fitView(t0: number, snap = false) {
   const notes = current!.notes.filter((n: Note) => n.t1 >= t0 && n.t0 <= t0 + windowSec);
-  if (!notes.length) return null;
-  let lo = Math.min(...notes.map((n) => Math.round(n.midi))) - 2;
-  let hi = Math.max(...notes.map((n) => Math.round(n.midi))) + 2;
-  if (hi - lo < MIN_SPAN) {
-    const mid = (lo + hi) / 2;
-    lo = Math.round(mid - MIN_SPAN / 2);
-    hi = lo + MIN_SPAN;
+  if (notes.length) {
+    let lo = Math.min(...notes.map((n) => Math.round(n.midi))) - 2;
+    let hi = Math.max(...notes.map((n) => Math.round(n.midi))) + 2;
+    if (hi - lo < MIN_SPAN) {
+      const mid = (lo + hi) / 2;
+      lo = Math.round(mid - MIN_SPAN / 2);
+      hi = lo + MIN_SPAN;
+    }
+    fitRows = { lo, hi };
   }
+  const lo = fitRows.lo + pitchOff, hi = fitRows.hi + pitchOff;
   if (snap) return { lo, hi };
   // Ease toward the target so the roll doesn't jump while playing.
-  const k = playing || practice.active ? 0.12 : 1;
+  const k = playing || practice.active || hearing ? 0.12 : 1;
   return { lo: view.lo + (lo - view.lo) * k, hi: view.hi + (hi - view.hi) * k };
 }
+
+/** Scrolls the rows by d semitones (up: +), as far as an octave past the song's
+ *  lowest and highest notes. False if they couldn't move that way. */
+function scrollPitch(d: number): boolean {
+  const ns = current?.notes;
+  if (!ns?.length || !d) return false;
+  let lo = Infinity, hi = -Infinity;
+  for (const n of ns) { const m = Math.round(n.midi); if (m < lo) lo = m; if (m > hi) hi = m; }
+  const min = Math.min(0, lo - 12 - fitRows.lo), max = Math.max(0, hi + 12 - fitRows.hi);
+  const next = Math.max(min, Math.min(max, pitchOff + d));
+  const moved = next - pitchOff;
+  if (Math.abs(moved) < 1e-6) return false;
+  pitchOff = next;
+  view = { lo: view.lo + moved, hi: view.hi + moved }; // at once, even while the roll is easing
+  draw();
+  return true;
+}
+const rowPx = () => roll.clientHeight / (view.hi - view.lo + 1);
 
 // ---------------------------------------------------------------- drawing
 
@@ -1228,7 +1376,8 @@ function drawMelodyLine(
 ) {
   const { hop, strength } = current!;
   const pitch = smoothedPitch();
-  const graded = !live.on && lastTake && ph && lastTake.phraseId === ph.id ? lastTake.grade : null;
+  const graded = !live.on && lastTake?.vs === 'line' && ph && lastTake.phraseId === ph.id ? lastTake.grade : null;
+  const dim = pianoMode ? 0.3 : 1; // Piano mode sings the notes: the line stays, faintly, for reference
   const k0 = Math.max(0, Math.floor(t0 / hop) - 2), k1 = Math.min(pitch.length, Math.ceil((t0 + windowSec) / hop) + 2);
   const maxHalf = Math.max(2, Math.min(rowH * 0.32, 6));
   const tint = (k: number): [number, number, number] => {
@@ -1261,10 +1410,10 @@ function drawMelodyLine(
       const step = Math.max(1, Math.floor(pts.length / 48));
       for (let j = 0; j < pts.length; j += step) {
         const [r, gg, b] = tint(pts[j].i);
-        gr.addColorStop(Math.min(1, (pts[j].x - x0) / span), `rgba(${r},${gg},${b},${alpha(pts[j].s).toFixed(3)})`);
+        gr.addColorStop(Math.min(1, (pts[j].x - x0) / span), `rgba(${r},${gg},${b},${(dim * alpha(pts[j].s)).toFixed(3)})`);
       }
       const [r, gg, b] = tint(pts[pts.length - 1].i);
-      gr.addColorStop(1, `rgba(${r},${gg},${b},${alpha(pts[pts.length - 1].s).toFixed(3)})`);
+      gr.addColorStop(1, `rgba(${r},${gg},${b},${(dim * alpha(pts[pts.length - 1].s)).toFixed(3)})`);
       return gr;
     };
     g.beginPath();
@@ -1288,7 +1437,7 @@ function drawMelodyLine(
 function drawRoll(t: number) {
   const { g, w, h } = fit(roll);
   const t0 = rollStart(t);
-  if (!noteDrag) view = fitView(t0) ?? view; // rows hold still under a note being dragged
+  if (!noteDrag) view = fitView(t0); // rows hold still under a note being dragged
   const { lo, hi } = view;
   const rowH = h / (hi - lo + 1);
   const pxs = (w - GUTTER) / windowSec;
@@ -1349,23 +1498,33 @@ function drawRoll(t: number) {
   }
 
   // Note estimates: faint, for reference only (not graded). Hidden: sing from memory.
-  const labels: [string, number, number][] = [];
+  // In Piano mode they're what you sing and are graded on: solid, the one
+  // sounding lit up, and after a take coloured by how you sang each.
+  const labels: [string, number, number, string][] = [];
+  const noteCredit = !live.on && lastTake?.vs === 'notes' && ph && lastTake.phraseId === ph.id ? lastTake.noteCredit : undefined;
+  const moving = playing || practice.active || hearing;
   // The one picked for editing is solid.
-  (hideMelody || !showNotes ? [] : current!.notes).forEach((n, i) => {
+  (notesShown() ? current!.notes : []).forEach((n, i) => {
     if (n.t1 < t0 || n.t0 > t0 + windowSec) return;
     const m = Math.round(n.midi);
     const x = X(n.t0), wd = Math.max(2, (n.t1 - n.t0) * pxs);
     const sel = i === selNote;
+    const c = noteCredit?.get(noteKey(n));
+    const lit = pianoMode && moving && t >= n.t0 && t < n.t1;
+    // [r, g, b], fill and edge opacity.
+    const [rgb, fa, ea] = c !== undefined
+      ? [c >= NOTE_HIT ? '110,214,160' : c >= 0.35 ? '236,196,110' : '236,112,103', 0.42, 0.95]
+      : pianoMode ? ['95,211,141', lit ? 0.62 : 0.26, lit ? 1 : 0.75] : ['95,211,141', 0.13, 0.35];
     g.beginPath();
     g.roundRect(x, Y(m) - rowH * 0.42, wd, rowH * 0.84, 3);
-    g.fillStyle = sel ? 'rgba(95,211,141,0.38)' : 'rgba(95,211,141,0.13)';
+    g.fillStyle = `rgba(${rgb},${sel ? Math.max(fa, 0.38) : fa})`;
     g.fill();
     g.lineWidth = sel ? 2 : 1;
-    g.strokeStyle = sel ? '#5fd38d' : 'rgba(95,211,141,0.35)';
+    g.strokeStyle = sel ? '#5fd38d' : `rgba(${rgb},${ea})`;
     if (n.glide) g.setLineDash([4, 3]);
     g.stroke();
     g.setLineDash([]);
-    if (wd > 26 && rowH >= 10) labels.push([(n.glide ? '~' : '') + noteName(m), x + 4, Y(m)]);
+    if (wd > 26 && rowH >= 10) labels.push([(n.glide ? '~' : '') + noteName(m), x + 4, Y(m), pianoMode || c !== undefined ? 'rgba(225,245,232,0.9)' : 'rgba(155,231,181,0.55)']);
     // Handles on the ends of the picked note and the one under the mouse; the one in use is bright.
     const hov = hoverNote?.i === i ? hoverNote.part : noteDrag?.i === i ? noteDrag.part : null;
     if (sel || hov) {
@@ -1388,7 +1547,7 @@ function drawRoll(t: number) {
   // then your last take. Works with the melody hidden too.
   // Sung an octave away from the view? Shift it in so you still see the shape.
   const fold = (m: number) => { while (m < lo - 1) m += 12; while (m > hi + 1) m -= 12; return m; };
-  const drawSung = (pts: Iterable<LivePt>, gapSec: number) => {
+  const drawSung = (pts: Iterable<LivePt>, gapSec: number, vs: Target) => {
     // Runs of nearby points, broken at gaps and at jumps (onset glitches).
     const runs: { x: number; y: number; c: string }[][] = [];
     let run: { x: number; y: number; c: string }[] = [];
@@ -1397,7 +1556,7 @@ function drawRoll(t: number) {
       if (q.t < t0 - 0.2 || q.t > t0 + windowSec + 0.2) { prev = null; continue; }
       const m = fold(q.midi);
       if (!prev || q.t - prev.t > gapSec || Math.abs(m - prevM) > 2) { if (run.length > 1) runs.push(run); run = []; }
-      run.push({ x: X(q.t), y: h - (m - lo + 0.5) * rowH, c: matchColour(q.t, q.midi) });
+      run.push({ x: X(q.t), y: h - (m - lo + 0.5) * rowH, c: matchColour(q.t, q.midi, vs) });
       prev = q; prevM = m;
     }
     if (run.length > 1) runs.push(run);
@@ -1436,17 +1595,17 @@ function drawRoll(t: number) {
     g.lineJoin = 'miter';
     g.lineCap = 'butt';
   };
-  if (live.on && ph && live.phraseId === ph.id) drawSung(live.pts, 0.1);
+  if (live.on && ph && live.phraseId === ph.id) drawSung(live.pts, 0.1, live.vs);
   else if (lastTake && ph && lastTake.phraseId === ph.id) {
     const lt = lastTake;
     const pts: LivePt[] = [];
     for (let k = 0; k < lt.pitch.length; k++) if (!Number.isNaN(lt.pitch[k])) pts.push({ t: lt.start + k * lt.hop, midi: lt.pitch[k] });
-    drawSung(pts, lt.hop * 1.5);
+    drawSung(pts, lt.hop * 1.5, lt.vs);
   }
   g.font = `600 ${Math.min(13, rowH * 0.6)}px system-ui`;
   g.textBaseline = 'middle';
-  for (const [text, x, y] of labels) {
-    g.fillStyle = 'rgba(155,231,181,0.55)';
+  for (const [text, x, y, colour] of labels) {
+    g.fillStyle = colour;
     g.fillText(text, x, y);
   }
 
@@ -1604,7 +1763,8 @@ roll.onclick = (e) => {
   if (!current) return;
   const r = roll.getBoundingClientRect();
   const x = e.clientX - r.left;
-  if (x < GUTTER) return;
+  // The note names: rows back to fitting the notes, if scrolled.
+  if (x < GUTTER) { if (pitchOff) { pitchOff = 0; draw(); } return; }
   // A tap on a note picks it and plays it (a mouse did that on the press).
   const hit = noteHit(e, (e as PointerEvent).pointerType !== 'mouse');
   if (hit) { selectNote(hit.i); playNote(current.notes[hit.i]); return; }
@@ -1619,10 +1779,10 @@ roll.ondblclick = (e) => {
 
 // Touch gestures on the roll.
 const touches = new Map<number, { x: number; y: number }>();
-let touchMode: 'pending' | 'scrub' | 'phrase' | 'pinch' | null = null;
+let touchMode: 'pending' | 'scrub' | 'phrase' | 'pinch' | 'pitch' | null = null;
 let holdTimer: number | undefined;
 let resumeAfter = false; // a touch gesture paused playback: play again when it ends
-const swipe = { x0: 0, y0: 0, off0: 0, vx: 0, lastX: 0, lastT: 0 };
+const swipe = { x0: 0, y0: 0, off0: 0, vx: 0, lastX: 0, lastT: 0, lastY: 0 };
 let pinchDist = 0; // finger spread at the last zoom step
 const spread = () => { const [a, b] = [...touches.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
 const pauseForGesture = () => {
@@ -1643,7 +1803,7 @@ function touchDown(e: PointerEvent) {
   }
   if (touches.size > 2) return;
   touchMode = 'pending';
-  Object.assign(swipe, { x0: e.clientX, y0: e.clientY, off0: now(), vx: 0, lastX: e.clientX, lastT: performance.now() });
+  Object.assign(swipe, { x0: e.clientX, y0: e.clientY, off0: now(), vx: 0, lastX: e.clientX, lastT: performance.now(), lastY: e.clientY });
   holdTimer = setTimeout(() => {
     if (touchMode !== 'pending' || !current || practice.active) return;
     touchMode = 'phrase';
@@ -1674,11 +1834,23 @@ function touchMove(e: PointerEvent) {
     const dx = e.clientX - swipe.x0, dy = e.clientY - swipe.y0;
     if (Math.hypot(dx, dy) < SLOP) return;
     clearTimeout(holdTimer);
-    // Mostly up or down: the page scrolls (a pointercancel follows).
-    if (Math.abs(dx) < Math.abs(dy) || !current || practice.active) { touchMode = null; return; }
-    touchMode = 'scrub';
-    pauseForGesture();
-    swipe.off0 = offset;
+    if (Math.abs(dx) < Math.abs(dy)) {
+      // Mostly up or down. On a phone the rows scroll through the pitches (even while
+      // practising: only the view moves); otherwise the page scrolls (a pointercancel follows).
+      if (!PHONE || !current) { touchMode = null; return; }
+      touchMode = 'pitch';
+    } else {
+      if (!current || practice.active) { touchMode = null; return; }
+      touchMode = 'scrub';
+      pauseForGesture();
+      swipe.off0 = offset;
+    }
+  }
+  if (touchMode === 'pitch') {
+    // The rows follow the finger: down shows higher notes, as if dragging the roll.
+    scrollPitch((e.clientY - swipe.lastY) / rowPx());
+    swipe.lastY = e.clientY;
+    return;
   }
   if (touchMode === 'scrub') {
     // The song follows the finger, like scrolling a page sideways.
@@ -1705,6 +1877,7 @@ function touchUp(e: PointerEvent, cancelled: boolean) {
   }
   const mode = touchMode;
   touchMode = null;
+  if (mode === 'pitch') { skipClickUntil = performance.now() + 400; return endGesture(); }
   if (mode === 'phrase') {
     const d = rollDrag;
     rollDrag = null;
@@ -1776,7 +1949,7 @@ const noteBar = $('notebar');
 
 /** The note under the pointer and which part of it, or null. Matches drawRoll. */
 function noteHit(e: MouseEvent, touch: boolean): { i: number; part: NotePart; t: number } | null {
-  if (!current || hideMelody || !showNotes || practice.active) return null;
+  if (!current || !notesShown() || practice.active) return null;
   const r = roll.getBoundingClientRect();
   const x = e.clientX - r.left, y = e.clientY - r.top;
   if (x < GUTTER) return null;
@@ -1808,24 +1981,24 @@ function playNote(n: Note) {
   piano.play(n.midi, Math.min(6, Math.max(3, n.t1 - n.t0)));
 }
 
-/** Loads the grand piano samples for the open song's range, so a click on a note plays at once. */
+/** Loads the grand piano samples for the open song's range, so a click on a note (or Piano mode) plays at once. */
 function preloadPiano() {
   if (!current?.notes.length || piano.sound !== 'grand') return;
   const keys = current.notes.map((n) => Math.round(n.midi));
   piano.preload(Math.min(...keys) - 2, Math.max(...keys) + 2);
 }
 
-// The sound a clicked note plays, remembered. Picking one plays it.
+// The sound of the notes, clicked or in Piano mode, remembered. Picking one plays the picked note.
 const soundSel = $<HTMLSelectElement>('pianoSound');
-soundSel.value = piano.sound = localStorage.getItem('songmatch-piano') === 'electric' ? 'electric' : 'grand';
+soundSel.value = piano.sound = linePiano.sound = localStorage.getItem('songmatch-piano') === 'electric' ? 'electric' : 'grand';
 soundSel.onchange = () => {
-  piano.sound = soundSel.value as PianoSound;
+  piano.sound = linePiano.sound = soundSel.value as PianoSound;
   localStorage.setItem('songmatch-piano', piano.sound);
   preloadPiano();
   playNote(current?.notes[selNote] ?? { t0: 0, t1: 0, midi: 60 });
 };
 
-const notesEditable = () => !!current?.notes.length && !hideMelody && showNotes && !practice.active;
+const notesEditable = () => !!current?.notes.length && notesShown() && !practice.active;
 
 /** Picks and plays the next (1) or previous (-1) note. With none picked, starts from the
  *  playhead. Stopped, the song moves to the note when it's off screen. */
@@ -2014,10 +2187,14 @@ function zoom(dir: number) {
 $('zoomIn').onclick = () => zoom(-1);
 $('zoomOut').onclick = () => zoom(1);
 // Trackpad pinch arrives as ctrl+wheel; ⌘/ctrl+scroll works with a mouse.
-// A sideways two-finger swipe (or shift+wheel) scrubs the transport; vertical
-// scrolling is left to the page. While playing, playback pauses during the swipe
-// and picks up from the new spot once it settles.
+// A sideways two-finger swipe (or shift+wheel) scrubs the transport; while
+// playing, playback pauses during the swipe and picks up from the new spot once
+// it settles. Up and down scrolls the rows through the pitches; past the song's
+// range, or while the page is still moving (a scroll that started off the roll,
+// coasting on), it scrolls the page.
 let wheelAcc = 0;
+let pageScrolledAt = 0;
+document.addEventListener('scroll', () => { pageScrolledAt = performance.now(); }, { passive: true });
 let scrubResume = false;
 let scrubTimer: number | undefined;
 roll.addEventListener('wheel', (e) => {
@@ -2028,7 +2205,12 @@ roll.addEventListener('wheel', (e) => {
     return;
   }
   const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX;
-  if (!dx || Math.abs(dx) < Math.abs(e.shiftKey ? 0 : e.deltaY)) return;
+  if (!dx || Math.abs(dx) < Math.abs(e.shiftKey ? 0 : e.deltaY)) {
+    if (e.shiftKey || !e.deltaY || performance.now() - pageScrolledAt < 300) return;
+    const px = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * roll.clientHeight : e.deltaY;
+    if (scrollPitch(-px / rowPx())) e.preventDefault();
+    return;
+  }
   e.preventDefault(); // also keeps the swipe from navigating back/forward
   if (!current || practice.active) return;
   stopHearing();
@@ -2046,6 +2228,7 @@ document.addEventListener('keydown', (e) => {
 });
 addEventListener('resize', () => draw());
 
+showPianoMode();
 refreshLibrary();
 
 // Dev server only: offer a reload when it has pulled and built a new version.

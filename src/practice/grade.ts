@@ -184,14 +184,22 @@ export function gradeLine(
   sung: Float32Array, sungHop: number, sungStart: number, level: Strictness | Level = 'normal',
 ): LineGrade {
   const L = typeof level === 'string' ? LEVELS[level] : level;
+  const w = (i: number) => 0.15 + 0.85 * (strength?.[i] ?? 1);
+  return gradeFrames(target, w, hop, i0, i1, sung, sungHop, sungStart, L, L.slide ?? SLIDE_DEFAULT);
+}
+
+/** gradeLine with each frame's weight given, and slides past `slide` st/s left out (0: none). */
+function gradeFrames(
+  target: Float32Array, w: (i: number) => number, hop: number, i0: number, i1: number,
+  sung: Float32Array, sungHop: number, sungStart: number, L: Level, slide: number,
+): LineGrade {
   const credit = (d: number) => (d <= L.full ? 1 : d >= L.zero ? 0 : 1 - (d - L.full) / (L.zero - L.full));
   const LINE_SLACK = L.slack, MAX_SHIFT = L.maxShift;
   const pts: { t: number; m: number }[] = [];
   for (let k = 0; k < sung.length; k++) if (!Number.isNaN(sung[k])) pts.push({ t: sungStart + k * sungHop, m: sung[k] });
-  const w = (i: number) => 0.15 + 0.85 * (strength?.[i] ?? 1);
   const voiced: number[] = [];
   for (let i = Math.max(0, i0); i < Math.min(target.length, i1); i++) if (!Number.isNaN(target[i])) voiced.push(i);
-  const slides = slideMask(target, hop, i0, i1, L.slide ?? SLIDE_DEFAULT);
+  const slides = slideMask(target, hop, i0, i1, slide);
   let frames = voiced.filter((i) => !slides[i - i0]);
   const weight = (fs: number[]) => fs.reduce((s, i) => s + w(i), 0);
   if (weight(frames) < MIN_GRADED * weight(voiced)) frames = voiced;
@@ -220,7 +228,70 @@ export function gradeLine(
     const v = scoreAt(s, 0.03);
     if (v > tight + 0.01) { tight = v; shift = s; }
   }
-  const score = Math.max(scoreAt(shift), scoreAt(0));
-  for (const i of frames) out[i - i0] = best(i, shift);
-  return { score, shift: Math.abs(shift) < 0.05 ? 0 : shift, credit: out, first: i0, sungAny: pts.length > 0, skipped };
+  const atShift = scoreAt(shift), atZero = scoreAt(0);
+  // Credit per frame from whichever lining-up gave the score, so the two agree.
+  const used = atZero > atShift + 1e-9 ? 0 : shift;
+  for (const i of frames) out[i - i0] = best(i, used);
+  return { score: Math.max(atShift, atZero), shift: Math.abs(shift) < 0.05 ? 0 : shift, credit: out, first: i0, sungAny: pts.length > 0, skipped };
+}
+
+// ---------------------------------------------------------------- note grading
+//
+// Piano mode: graded on the notes of the piano roll instead of the pitch line.
+// The notes become a line of their own (each note's key, held for its length,
+// nothing between notes) and that is graded like the pitch line: any octave,
+// the same tolerances, timing slack and whole-take shift. But every note counts
+// the same, short or long (a long note doesn't drown out the quick ones), and
+// all of each note is graded: the notes step from key to key, so there are no
+// slides to leave out; the timing slack covers getting from one to the next.
+
+/** Mean credit at or above this: the note was hit. */
+export const NOTE_HIT = 0.75;
+
+export type NoteResult = { t0: number; t1: number; midi: number; credit: number };
+export type NotesGrade = LineGrade & { notes: NoteResult[]; hits: number };
+
+/** Frames [k0, k1) of a note: those whose time (k·hop) falls inside it. */
+const noteFrames = (n: Note, hop: number): [number, number] => [Math.ceil(n.t0 / hop - 1e-6), Math.ceil(n.t1 / hop - 1e-6)];
+
+/** The notes as a pitch line, `length` frames `hop` s apart: each note's key (as
+ *  drawn and played, a whole semitone), NaN between notes. */
+export function noteLine(notes: Note[], hop: number, length: number): Float32Array {
+  const out = new Float32Array(length).fill(NaN);
+  for (const n of notes) {
+    const [k0, k1] = noteFrames(n, hop);
+    out.fill(Math.round(n.midi), Math.max(0, k0), Math.min(length, k1));
+  }
+  return out;
+}
+
+/**
+ * Grades a take against the notes over song time [t0, t1). A note counts if at
+ * least half of it is inside; the score is the mean of their credits. sung: as
+ * for gradeLine.
+ */
+export function gradeNotes(
+  notes: Note[], hop: number, t0: number, t1: number,
+  sung: Float32Array, sungHop: number, sungStart: number, level: Strictness | Level = 'normal',
+): NotesGrade {
+  const L = typeof level === 'string' ? LEVELS[level] : level;
+  const i0 = Math.max(0, Math.floor(t0 / hop)), i1 = Math.max(i0, Math.ceil(t1 / hop));
+  const target = new Float32Array(i1).fill(NaN);
+  const weight = new Float32Array(i1);
+  const graded: { n: Note; k0: number; k1: number }[] = [];
+  for (const n of notes) {
+    const [k0, k1] = noteFrames(n, hop);
+    const a = Math.max(k0, i0), b = Math.min(k1, i1);
+    if (k1 <= k0 || 2 * (b - a) < k1 - k0) continue;
+    target.fill(Math.round(n.midi), a, b);
+    weight.fill(1 / (k1 - k0), a, b);
+    graded.push({ n, k0: a, k1: b });
+  }
+  const g = gradeFrames(target, (i) => weight[i], hop, i0, i1, sung, sungHop, sungStart, L, 0);
+  const results = graded.map(({ n, k0, k1 }) => {
+    let s = 0;
+    for (let k = k0; k < k1; k++) s += g.credit[k - i0];
+    return { t0: n.t0, t1: n.t1, midi: Math.round(n.midi), credit: s / (k1 - k0) };
+  });
+  return { ...g, notes: results, hits: results.filter((r) => r.credit >= NOTE_HIT).length };
 }

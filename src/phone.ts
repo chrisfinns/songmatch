@@ -70,11 +70,16 @@ export function setupPhone(back: () => void): boolean {
   const top = el('div', 'ptop');
   top.append(backBtn, ttl, gear);
 
-  // Hide melody floats on the roll as a toggle.
+  // Piano mode and Hide melody float on the roll as toggles.
   const hide = $('hideMelody').closest('label')!;
   hide.classList.add('chip');
+  const piano = $('pianoMode').closest('label')!;
+  piano.classList.replace('toggle', 'chip');
+  piano.querySelector('span')!.textContent = 'Piano';
+  const chips = el('div', 'chips');
+  chips.append(piano, hide);
   const rollWrap = roll.parentElement!; // .rollwrap, which also holds the note bar
-  rollWrap.append(hide);
+  rollWrap.append(chips);
   const name = el('div', 'pname');
   name.append(phraseName, phraseInfo);
   const phraseBar = el('div', 'pphrase');
@@ -107,7 +112,7 @@ export function setupPhone(back: () => void): boolean {
   const speed = song.querySelector('.speed')!;
   const full = el('a', 'fullview', 'Switch to the full view');
   (full as HTMLAnchorElement).href = '?view=full';
-  const hint = el('div', 'hint', 'Swipe sideways on the piano roll to move through the song (flick to coast). Drag along the waveform to jump. Press and hold on the roll, then drag, to make a phrase. Pinch to zoom. Tap a note to hear it and pick it; drag the picked note to move it (up or down: pitch, sideways: time), or its ends to make it shorter or longer.');
+  const hint = el('div', 'hint', 'Swipe sideways on the piano roll to move through the song (flick to coast), up or down to see higher or lower notes (tap the note names to fit them again). Drag along the waveform to jump. Press and hold on the roll, then drag, to make a phrase. Pinch to zoom. Tap a note to hear it and pick it; drag the picked note to move it (up or down: pitch, sideways: time), or its ends to make it shorter or longer. Piano: hear the notes on the piano instead of the vocal, and be graded on hitting them.');
   sheet.append(head,
     section('Sound', mode, speed, song.querySelector('.mixer')!),
     section('Piano roll', song.querySelector('.rollbar')!),
