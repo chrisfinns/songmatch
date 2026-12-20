@@ -7,7 +7,9 @@ rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist/ort', { recursive: true });
 
 await build({
-  entryPoints: { app: 'src/app.ts', 'split-test': 'src/split-test.ts', 'split-worker': 'src/split/worker.ts' },
+  entryPoints: {
+    app: 'src/app.ts', 'split-test': 'src/split-test.ts', 'split-worker': 'src/split/worker.ts', 'codec-worker': 'src/codec/worker.ts',
+  },
   bundle: true,
   format: 'esm',
   target: 'es2022',
@@ -28,6 +30,9 @@ const worker = readFileSync('dist/split-worker.js', 'utf8');
 const ortFiles = readdirSync(ortDist).filter((f) => /^ort-wasm.*\.(wasm|mjs)$/.test(f) && worker.includes(f));
 if (!ortFiles.some((f) => f.endsWith('.wasm'))) throw new Error('split-worker.js names no onnxruntime .wasm file');
 for (const f of ortFiles) cpSync(`${ortDist}/${f}`, `dist/ort/${f}`);
+
+// The MP3 encoder the codec worker loads (src/codec/worker.ts).
+cpSync('node_modules/wasm-media-encoders/wasm/mp3.wasm', 'dist/mp3.wasm');
 
 // The time-stretcher for slowed-down playback, loaded only when it's used.
 writeStretch('dist/signalsmith-stretch.mjs');

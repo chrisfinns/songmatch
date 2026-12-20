@@ -1,11 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isSongFile, readSongFile, songFile, songFileName } from '../src/transfer.ts';
+import type { Mp3Stem } from '../src/codec/mp3.ts';
 import type { SongMeta } from '../src/store.ts';
 
 const ch = (n: number, k: number) => Int16Array.from({ length: n }, (_, i) => ((i * k) % 65536) - 32768);
 
-function song(): { meta: SongMeta; stems: { vocals: Int16Array[]; instrumental: Int16Array[] } } {
+const fakeMp3 = (n: number, k: number): Mp3Stem => ({
+  mp3: Uint8Array.from({ length: n }, (_, i) => (i * k) % 256),
+  length: 4411,
+  sync: { at: 1024, ref: ch(333, k) },
+});
+
+function song(): { meta: SongMeta; stems: { vocals: Mp3Stem; instrumental: Mp3Stem } } {
   const pitch = Float32Array.from({ length: 101 }, (_, i) => (i % 7 === 0 ? NaN : 60 + i / 10));
   return {
     meta: {
@@ -17,8 +24,15 @@ function song(): { meta: SongMeta; stems: { vocals: Int16Array[]; instrumental: 
       phrases: [{ id: 'p1', t0: 0, t1: 0.1, streak: 2, attempts: [{ at: 5, score: 0.9, pass: true }] }],
     },
     // Odd lengths, so the 8-byte padding between blobs gets used.
-    stems: { vocals: [ch(4411, 3), ch(4411, 5)], instrumental: [ch(4411, 7), ch(4411, 11)] },
+    stems: { vocals: fakeMp3(1001, 3), instrumental: fakeMp3(777, 7) },
   };
+}
+
+// A version 1 file (16-bit stems), as SongMatch exported them before MP3.
+async function v1File(meta: SongMeta, stems: { vocals: Int16Array[]; instrumental: Int16Array[] }): Promise<Blob> {
+  const b = new Uint8Array(await songFile(meta, stems as any).arrayBuffer()); // same layout, other stems
+  new DataView(b.buffer).setUint32(8, 1, true);
+  return new Blob([b]);
 }
 
 test('a song survives export and import', async () => {
@@ -33,13 +47,26 @@ test('a song survives export and import', async () => {
   assert.ok(back.meta.pitch instanceof Float32Array);
   assert.deepEqual([...back.meta.pitch].map(String), [...meta.pitch].map(String)); // NaN included
   assert.deepEqual(back.meta.strength, meta.strength);
-  for (const s of ['vocals', 'instrumental'] as const) {
-    assert.equal(back.stems[s].length, 2);
-    back.stems[s].forEach((c, i) => assert.deepEqual(c, stems[s][i]));
-  }
-  assert.equal(back.meta.bytes, 4 * 4411 * 2);
+  assert.equal(back.meta.stemFormat, 'mp3');
+  for (const s of ['vocals', 'instrumental'] as const) assert.deepEqual(back.stems[s], stems[s]);
+  assert.equal(back.meta.bytes, 1001 + 777);
   // Each array owns its buffer (storing a view would store the whole file).
-  assert.equal(back.stems.vocals[0].buffer.byteLength, 4411 * 2);
+  assert.equal((back.stems.vocals as Mp3Stem).mp3.buffer.byteLength, 1001);
+});
+
+test('a version 1 song (16-bit stems) still imports', async () => {
+  const { meta } = song();
+  const stems = { vocals: [ch(4411, 3), ch(4411, 5)], instrumental: [ch(4411, 7), ch(4411, 11)] };
+  const back = await readSongFile(await v1File({ ...meta, stemFormat: 'mp3' }, stems));
+  assert.equal(back.meta.stemFormat, undefined); // to be compressed
+  assert.deepEqual(back.meta.notes, meta.notes);
+  for (const s of ['vocals', 'instrumental'] as const) assert.deepEqual(back.stems[s], { channels: stems[s] });
+  assert.equal(back.meta.bytes, 4 * 4411 * 2);
+});
+
+test('a song whose stems are missing is refused', async () => {
+  const { meta, stems } = song();
+  await assert.rejects(readSongFile(songFile(meta, { ...stems, vocals: { ...stems.vocals, mp3: new Uint8Array(0) } })), /damaged/);
 });
 
 test('other files are refused', async () => {

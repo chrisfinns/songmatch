@@ -7,24 +7,28 @@
 //   16  H bytes of JSON       { meta, stems, blobs }, typed arrays as { $blob: i }
 //   …   each blob, 8-byte aligned, at blobs[i].offset
 //
+// Version 2 keeps each stem as MP3 (src/codec/mp3.ts), about 9 MB for a
+// 3-minute song; version 1 files (16-bit stems, about 60 MB) still import.
+//
 // Pure apart from Blob/File, so it's tested in Node.
 
-import { STEMS, type SongMeta, type Stem } from './store.ts';
+import type { Mp3Stem } from './codec/mp3.ts';
+import { STEMS, stemBytes, type SongMeta, type Stem, type StoredStem } from './store.ts';
 
 export const EXT = '.songmatch';
 const MAGIC = 'SONGMTCH';
-const VERSION = 1;
-const TYPES = { Int16Array, Float32Array } as const;
+const VERSION = 2;
+const TYPES = { Int16Array, Float32Array, Uint8Array } as const;
 type BlobType = keyof typeof TYPES;
 type BlobRef = { type: BlobType; offset: number; length: number };
-type Header = { meta: unknown; stems: Record<Stem, unknown[]>; blobs: BlobRef[] };
+type Header = { meta: unknown; stems: Record<Stem, unknown>; blobs: BlobRef[] };
 
 const pad8 = (n: number) => (8 - (n % 8)) % 8;
 
-export function songFile(meta: SongMeta, stems: Record<Stem, Int16Array[]>): Blob {
-  const arrays: (Int16Array | Float32Array)[] = [];
+export function songFile(meta: SongMeta, stems: Record<Stem, Mp3Stem>): Blob {
+  const arrays: (Int16Array | Float32Array | Uint8Array)[] = [];
   const replacer = (_k: string, v: unknown) => {
-    if (v instanceof Int16Array || v instanceof Float32Array) return { $blob: arrays.push(v) - 1 };
+    if (v instanceof Int16Array || v instanceof Float32Array || v instanceof Uint8Array) return { $blob: arrays.push(v) - 1 };
     if (ArrayBuffer.isView(v)) throw new Error(`can't store a ${v.constructor.name}`);
     return v;
   };
@@ -69,7 +73,7 @@ export async function isSongFile(file: Blob): Promise<boolean> {
 
 /** Reads a .songmatch file. Each array gets its own buffer, read straight from
  *  the file, so a big song never sits in memory twice. */
-export async function readSongFile(file: Blob): Promise<{ meta: SongMeta; stems: Record<Stem, Int16Array[]> }> {
+export async function readSongFile(file: Blob): Promise<{ meta: SongMeta; stems: Record<Stem, StoredStem> }> {
   if (!(await isSongFile(file))) throw new Error(`not a SongMatch song file (${EXT})`);
   const dv = new DataView(await file.slice(8, 16).arrayBuffer());
   const version = dv.getUint32(0, true);
@@ -94,17 +98,24 @@ export async function readSongFile(file: Blob): Promise<{ meta: SongMeta; stems:
     }
     return v;
   };
-  const { meta, stems } = JSON.parse(JSON.stringify({ meta: header.meta, stems: header.stems }), revive) as {
+  const { meta, stems: raw } = JSON.parse(JSON.stringify({ meta: header.meta, stems: header.stems }), revive) as {
     meta: SongMeta;
-    stems: Record<Stem, Int16Array[]>;
+    stems: Record<Stem, any>;
   };
   // Enough to know the app won't trip over it.
+  const pcm = (c: unknown) => Array.isArray(c) && c.length > 0 && c.every((x) => x instanceof Int16Array && x.length === c[0].length);
+  const mp3 = (s: any) =>
+    s && s.mp3 instanceof Uint8Array && s.mp3.length > 0 && s.length > 0 &&
+    s.sync && Number.isInteger(s.sync.at) && s.sync.ref instanceof Int16Array;
   const ok =
     meta && typeof meta.id === 'string' && typeof meta.title === 'string' && meta.duration > 0 && meta.sampleRate > 0 &&
     meta.pitch instanceof Float32Array && Array.isArray(meta.notes) &&
-    STEMS.every((s) => Array.isArray(stems?.[s]) && stems[s].length > 0 && stems[s].every((c) => c instanceof Int16Array && c.length === stems[s][0].length));
+    STEMS.every((s) => (version === 1 ? pcm(raw?.[s]) : mp3(raw?.[s])));
   if (!ok) throw new Error('the file is damaged or not a song');
-  meta.bytes = STEMS.reduce((a, s) => a + stems[s].reduce((b, c) => b + c.byteLength, 0), 0);
+  const stems = Object.fromEntries(STEMS.map((s) => [s, version === 1 ? { channels: raw[s] } : raw[s]])) as Record<Stem, StoredStem>;
+  if (version === 1) delete meta.stemFormat;
+  else meta.stemFormat = 'mp3';
+  meta.bytes = stemBytes(stems);
   return { meta, stems };
 }
 

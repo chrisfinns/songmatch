@@ -61,7 +61,7 @@ peaks around 1.2–1.3 GB and splitting around 3 GB; iOS Safari kills the tab we
 before that, and the page just reloads. So:
 
 - **Export** a song with ⤓ in the library: one `.songmatch` file with both stems,
-  the melody, the beat grid and your practice progress (about 64 MB for 3 minutes).
+  the melody, the beat grid and your practice progress (about 9 MB for 3 minutes).
 - **Import song…** on the other device (AirDrop it to Files, or use iCloud Drive).
   Importing a song that's already there asks before replacing it. A `.songmatch`
   picked with **Choose MP3…** is imported too.
@@ -79,7 +79,19 @@ note boundary to where the pitch actually changes. A 3-minute vocal takes a few 
 ## Storage
 
 IndexedDB `songmatch`: `songs` (title, length, pitch track, notes) and `audio`
-(16-bit stems, about 60 MB per 3-minute song). The model sits in Cache Storage.
+(the stems as MP3, about 9 MB per 3-minute song). The model sits in Cache Storage.
+
+Stems are encoded with LAME at V2 (about 190 kb/s) in a worker
+([wasm-media-encoders](https://github.com/arseneyr/wasm-media-encoders), MIT; LAME is
+LGPL) and decoded by the browser when a song opens. Decoded MP3 starts late, by a
+delay that depends on the browser (1105 samples in Chromium), so each stem keeps a
+short slice of its original audio and the decoded stem is lined up with it again:
+the melody and beat grid were found on the original. `src/codec/`.
+
+Songs added before this were kept as 16-bit audio (about 60 MB each). The app
+compresses them in the background when it starts, one at a time, and only replaces
+a song's audio once the MP3 decodes. Older `.songmatch` exports still import, and are
+compressed as they come in. The browser can take a while to hand the freed space back.
 
 ## Measured
 

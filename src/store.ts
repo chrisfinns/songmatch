@@ -2,8 +2,11 @@
 // after that its stems and melody load from here.
 //
 //   songs:  SongMeta, keyed by id
-//   audio:  { channels: Int16Array[] }, keyed by `${id}:vocals` / `${id}:instrumental`
+//   audio:  StoredStem, keyed by `${id}:vocals` / `${id}:instrumental`: MP3
+//           (src/codec/mp3.ts), or 16-bit audio for songs from before, which
+//           are compressed when the app starts
 
+import { decodeStem, type Mp3Stem } from './codec/mp3.ts';
 import type { Note, Sensitivity } from './melody/analyze.ts';
 import type { Tempo } from './melody/tempo.ts';
 import type { Phrase } from './practice/phrases.ts';
@@ -15,6 +18,8 @@ export type SongMeta = {
   duration: number; // seconds
   sampleRate: number;
   bytes: number; // stem audio stored
+  /** 'mp3' once the stems are kept as MP3; songs from before have 16-bit audio. */
+  stemFormat?: 'mp3';
   hop: number;
   pitch: Float32Array;
   strength?: Float32Array;
@@ -28,6 +33,13 @@ export type SongMeta = {
   phrases?: Phrase[];
 };
 export type Stem = 'vocals' | 'instrumental';
+export type StoredStem = Mp3Stem | { channels: Int16Array[] };
+export const isMp3 = (s: StoredStem): s is Mp3Stem => 'mp3' in s;
+export const stemBytes = (stems: Record<Stem, StoredStem>) =>
+  STEMS.reduce((a, s) => {
+    const x = stems[s];
+    return a + (isMp3(x) ? x.mp3.byteLength : x.channels.reduce((b, c) => b + c.byteLength, 0));
+  }, 0);
 export const STEMS: Stem[] = ['vocals', 'instrumental'];
 export const MODEL_CACHE = 'songmatch-model-v1';
 
@@ -75,14 +87,31 @@ export async function listSongs(): Promise<SongMeta[]> {
   return songs.sort((a, b) => b.addedAt - a.addedAt);
 }
 
-export async function saveSong(meta: SongMeta, stems: Record<Stem, Int16Array[]>) {
+export async function saveSong(meta: SongMeta, stems: Record<Stem, StoredStem>) {
   // Ask the browser not to evict the library when space runs low.
   navigator.storage?.persist?.().catch(() => {});
   const d = await db();
   const tx = d.transaction(['songs', 'audio'], 'readwrite');
   tx.objectStore('songs').put(meta);
-  for (const s of STEMS) tx.objectStore('audio').put({ channels: stems[s] }, `${meta.id}:${s}`);
+  for (const s of STEMS) tx.objectStore('audio').put(stems[s], `${meta.id}:${s}`);
   await done(tx);
+}
+
+/** Swaps a song's stored audio (16-bit for MP3), unless the song was deleted
+ *  meanwhile. Returns whether it did. */
+export async function replaceStems(meta: SongMeta, stems: Record<Stem, StoredStem>): Promise<boolean> {
+  const d = await db();
+  const tx = d.transaction(['songs', 'audio'], 'readwrite');
+  let there = false;
+  const req = tx.objectStore('songs').getKey(meta.id);
+  req.onsuccess = () => {
+    there = req.result !== undefined;
+    if (!there) return;
+    tx.objectStore('songs').put(meta);
+    for (const s of STEMS) tx.objectStore('audio').put(stems[s], `${meta.id}:${s}`);
+  };
+  await done(tx);
+  return there;
 }
 
 /** Rewrite a song's details (e.g. after re-analysing its melody); audio untouched. */
@@ -93,8 +122,16 @@ export async function updateSong(meta: SongMeta) {
   await done(tx);
 }
 
-export async function loadStem(id: string, stem: Stem): Promise<Int16Array[] | undefined> {
-  return (await get<{ channels: Int16Array[] }>('audio', `${id}:${stem}`))?.channels;
+/** A stem as it's kept: MP3, or 16-bit audio for songs from before. */
+export function loadStoredStem(id: string, stem: Stem): Promise<StoredStem | undefined> {
+  return get<StoredStem>('audio', `${id}:${stem}`);
+}
+
+/** A stem's audio, decoded if it's kept as MP3. */
+export async function loadStem(meta: SongMeta, stem: Stem): Promise<Int16Array[] | undefined> {
+  const s = await loadStoredStem(meta.id, stem);
+  if (!s) return undefined;
+  return isMp3(s) ? decodeStem(s, meta.sampleRate) : s.channels;
 }
 
 export async function deleteSong(id: string) {
