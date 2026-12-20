@@ -144,6 +144,15 @@ export function beatsBetween(t: Tempo, from: number, to: number): number[] {
   return out;
 }
 
+/** Loop range for a phrase [t0, t1] with `pre` seconds of pre-roll: starts on
+ *  the beat at or before the pre-roll and ends on the beat at or after the
+ *  phrase, so the jump back lands in time. No tempo: the phrase as it is. */
+export function beatLoop(t: Tempo | null | undefined, t0: number, t1: number, pre: number): { a: number; b: number } {
+  const a = Math.max(0, t0 - pre);
+  if (!t) return { a, b: t1 };
+  return { a: snapBeat(t, a, 'floor'), b: snapBeat(t, t1, 'ceil') };
+}
+
 /** Nearest beat at or before `time` (floor) or at or after it (ceil). */
 export function snapBeat(t: Tempo, time: number, dir: 'floor' | 'ceil' | 'round'): number {
   const p = 60 / t.bpm;

@@ -4,7 +4,7 @@ import { PitchDetector } from './melody/pitch.js';
 
 import { ANALYSIS_VERSION, type Note, type Sensitivity } from './melody/analyze.ts';
 import { MIN_NOTE, moveEdge, moveNote, noteAt, removeNote, setPitch, splitAt } from './melody/edit.ts';
-import { beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
+import { beatLoop, beatsBetween, snapBeat, TEMPO_VERSION, type Tempo } from './melody/tempo.ts';
 import {
   foldDist, gradeLine, gradeNotes, LEVELS, NOTE_HIT, noteLine, SLIDE_DEFAULT, slideMask,
   type Level, type LineGrade, type NotesGrade, type Strictness,
@@ -764,7 +764,7 @@ function phraseLoop() {
   const p = selectedPhrase();
   if (!p) return null;
   const pre = Number($<HTMLSelectElement>('preroll').value) * beat();
-  return { a: Math.max(0, p.t0 - pre), b: p.t1 + 0.3 };
+  return beatLoop(current?.tempo, p.t0, p.t1, pre);
 }
 
 function setLoop(on: boolean) {

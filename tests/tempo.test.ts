@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateTempo, snapBeat, beatsBetween } from '../src/melody/tempo.ts';
+import { estimateTempo, snapBeat, beatsBetween, beatLoop } from '../src/melody/tempo.ts';
 
 const SR = 44100;
 /** Drum-machine loop: kick on 1 and 3, snare on 2 and 4, hats on 8ths, plus a sustained pad. */
@@ -44,4 +44,17 @@ test('snapping and listing beats', () => {
   assert.equal(snapBeat(t, 1.0, 'ceil'), 1.25);
   assert.equal(snapBeat(t, 0.75, 'floor'), 0.75);
   assert.deepEqual(beatsBetween(t, 0.5, 1.8), [0.75, 1.25, 1.75]);
+});
+
+test('beatLoop: a loop that lands back on the beat', () => {
+  const t = { bpm: 120, first: 0.25 }; // beats every 0.5 s from 0.25
+  // 3-bar phrase on the grid, 1-bar pre-roll: exactly 4 bars, no overshoot.
+  assert.deepEqual(beatLoop(t, 2.25, 8.25, 2), { a: 0.25, b: 8.25 });
+  // Off-grid phrase: start on the beat before, end on the beat after.
+  assert.deepEqual(beatLoop(t, 2.4, 7.9, 1), { a: 1.25, b: 8.25 });
+  // Whole number of beats, so the pulse runs straight through the jump.
+  const { a, b } = beatLoop(t, 3.1, 6.6, 1);
+  assert.ok(Math.abs(((b - a) / 0.5) - Math.round((b - a) / 0.5)) < 1e-9);
+  // No tempo: just the phrase plus pre-roll, no tail.
+  assert.deepEqual(beatLoop(null, 2, 5, 1), { a: 1, b: 5 });
 });
