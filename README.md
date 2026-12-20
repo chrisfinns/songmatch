@@ -37,6 +37,18 @@ which multi-threaded WASM needs. `vercel.json` sets the same headers in producti
   from `model/manifest.json`. To re-split after changing the model:
   `split -n 2 -d -a 1 htdemucs.onnx model/htdemucs.onnx.part` and update the manifest.
 
+## Songs from YouTube
+
+Paste a YouTube link under **Add a song** and press **Get MP3** (or Enter). The
+[SOS YouTube](https://www.sosyoutube.com) download page for the video opens in a new
+tab. Download **MP3 – 320kbps** there, then drag the file anywhere onto SongMatch. An
+MP3, or a `.songmatch` file, can be dropped onto the page any time. Video tags like
+"(Official Video)" are dropped from the song's title. `src/youtube.ts`.
+
+SongMatch can't download from YouTube itself: the browser won't let a page read
+another site, and YouTube blocks scripts and cloud servers. Downloading is against
+YouTube's terms. Keep it to songs you practise with.
+
 ## Phones: split on a computer, practise anywhere
 
 Splitting doesn't fit in a phone browser. Measured in Chromium, starting the model

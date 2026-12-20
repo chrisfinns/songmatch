@@ -20,6 +20,7 @@ import {
 } from './store.ts';
 import { setupPhone } from './phone.ts';
 import { isSongFile, readSongFile, songFile, songFileName } from './transfer.ts';
+import { downloadPage, songTitle, youtubeId } from './youtube.ts';
 
 const RATE = 44100;
 const DEFAULT_SENSITIVITY: Sensitivity = 'sensitive';
@@ -124,6 +125,7 @@ const busy = (on: boolean) => {
   for (const id of ['addBtn', 'addFile', 'importBtn', 'importFile']) $<HTMLButtonElement>(id).disabled = on;
   addBar.hidden = !on;
 };
+const adding = () => !addBar.hidden; // a split or import is running
 
 if (isIOS) $('addHint').textContent = 'iPhone and iPad can’t split songs: they haven’t the memory. Split the song on a computer, export it with ⤓ in the library there, then import it here.';
 {
@@ -132,11 +134,23 @@ if (isIOS) $('addHint').textContent = 'iPhone and iPad can’t split songs: they
   if (crashed) setAdd(`The page reloaded while splitting “${crashed.title}”: the browser ran out of memory. Splitting needs about 3 GB. Split it on a computer, export it, and import it here.`, true);
 }
 
-addFile.onchange = async () => {
+addFile.onchange = () => {
   const file = addFile.files?.[0];
   addFile.value = '';
-  if (!file) return;
-  if (await isSongFile(file)) return importSongs([file]);
+  if (file) addFiles([file]);
+};
+
+// What's added by Choose MP3 or a drop: SongMatch files are imported, else the
+// first audio file is split (one at a time).
+async function addFiles(files: File[]) {
+  if (!files.length || adding()) return;
+  const exported = [];
+  for (const f of files) if (await isSongFile(f)) exported.push(f);
+  if (exported.length) return importSongs(exported);
+  addAudio(files[0]);
+}
+
+async function addAudio(file: File) {
   if (isIOS && !confirm('Splitting needs about 3 GB of memory, more than iPhone and iPad browsers allow, so the page will most likely reload. Split on a computer and import the song instead.\n\nTry anyway?')) return;
   busy(true);
   addBar.value = 0;
@@ -150,7 +164,7 @@ addFile.onchange = async () => {
     const n = short ? Math.min(buf.length, short * RATE) : buf.length;
     const left = buf.getChannelData(0).slice(0, n);
     const right = (buf.numberOfChannels > 1 ? buf.getChannelData(1) : buf.getChannelData(0)).slice(0, n);
-    pending = { title: file.name.replace(/\.[^.]+$/, ''), duration: n / RATE };
+    pending = { title: songTitle(file.name), duration: n / RATE };
     worker.postMessage(
       { type: 'split', left, right, sampleRate: RATE, modelBase: MODEL_BASE, preferGpu: true, analyze: true, sensitivity: DEFAULT_SENSITIVITY },
       [left.buffer, right.buffer],
@@ -160,7 +174,58 @@ addFile.onchange = async () => {
     setAdd(`Could not read that file: ${e?.message || e}`, true);
     busy(false);
   }
+}
+
+// ---------------------------------------------------------------- from YouTube and by dropping
+
+// SongMatch can't download from YouTube itself (src/youtube.ts): a pasted link
+// opens the MP3 download page in a new tab, and the MP3 is dragged back in.
+const ytForm = $<HTMLFormElement>('ytForm');
+const ytUrl = $<HTMLInputElement>('ytUrl');
+ytForm.hidden = PHONE || isIOS; // nowhere to go: these can't split
+ytUrl.oninput = () => ytUrl.classList.remove('bad');
+ytForm.onsubmit = (e) => {
+  e.preventDefault();
+  const id = youtubeId(ytUrl.value);
+  if (!id) {
+    ytUrl.classList.add('bad');
+    if (!adding()) setAdd('That isn’t a YouTube video link.', true);
+    ytUrl.focus();
+    return;
+  }
+  window.open(downloadPage(id), '_blank', 'noopener');
+  ytUrl.value = '';
+  if (!adding()) setAdd('Download page opened in a new tab. Download “MP3 – 320kbps”, then drag the file onto this page.');
 };
+
+// Drop an MP3 (or a .songmatch file) anywhere on the page.
+const dropzone = $('dropzone');
+let dragDepth = 0;
+const draggingFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
+addEventListener('dragenter', (e) => {
+  if (!draggingFiles(e)) return;
+  dragDepth++;
+  dropzone.textContent = adding() ? 'Wait for this song to finish first' : 'Drop to add the song';
+  dropzone.hidden = false;
+});
+addEventListener('dragleave', (e) => {
+  if (draggingFiles(e) && --dragDepth <= 0) {
+    dragDepth = 0;
+    dropzone.hidden = true;
+  }
+});
+addEventListener('dragover', (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault(); // allows the drop, and keeps the browser from opening the file
+  e.dataTransfer!.dropEffect = adding() ? 'none' : 'copy';
+});
+addEventListener('drop', (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  dropzone.hidden = true;
+  addFiles([...e.dataTransfer!.files]);
+});
 
 // ---------------------------------------------------------------- moving songs between devices
 
