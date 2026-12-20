@@ -43,11 +43,11 @@ async function fetchModel(base: string): Promise<{ weights: ArrayBuffer; cached:
       if (got + value.length > buf.length) throw new Error('model parts are larger than the manifest says');
       buf.set(value, got);
       got += value.length;
-      post({ type: 'status', text: `Downloading model… ${(got / 1e6).toFixed(0)} / ${(manifest.size / 1e6).toFixed(0)} MB` });
+      post({ type: 'status', text: `Downloading splitter… ${(got / 1e6).toFixed(0)} / ${(manifest.size / 1e6).toFixed(0)} MB` });
     }
   }
   if (got !== manifest.size) throw new Error(`model download incomplete (${got} of ${manifest.size} bytes)`);
-  post({ type: 'status', text: 'Checking model…' });
+  post({ type: 'status', text: 'Starting splitter…' });
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
   const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
   if (hex !== manifest.sha256) throw new Error('model checksum mismatch: the parts are corrupt or out of date');
@@ -85,17 +85,16 @@ self.addEventListener('message', async (e: MessageEvent) => {
     if (!model) {
       ort.env.wasm.numThreads = Math.max(1, Math.min(8, navigator.hardwareConcurrency || 4));
       let t = performance.now();
-      post({ type: 'status', text: 'Loading model…' });
-      const { weights, cached } = await fetchModel(new URL(modelBase, self.location.href).href);
+      post({ type: 'status', text: 'Starting splitter…' });
+      const { weights } = await fetchModel(new URL(modelBase, self.location.href).href);
       timings.download = performance.now() - t;
       t = performance.now();
-      post({ type: 'status', text: `Starting the model (${cached ? 'from cache' : 'downloaded'})…` });
       model = await ONNXHTDemucs.init(weights, { preferGpu });
       timings.init = performance.now() - t;
     }
     post({
       type: 'status',
-      text: `Splitting on ${model.backend.toUpperCase()}…`,
+      text: 'Splitting…',
       backend: model.backend,
       threads: ort.env.wasm.numThreads,
       isolated: self.crossOriginIsolated,

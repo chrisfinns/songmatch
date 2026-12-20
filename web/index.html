@@ -28,6 +28,7 @@
   .file input { position:absolute; inset:0; opacity:0; cursor:pointer; }
   #addStatus { margin-top:8px; color:var(--dim); min-height:1.4em; font-size:13px; }
   #addStatus.error { color:var(--bad); }
+  #addStatus:empty { min-height:0; margin:0; }
   progress { width:100%; height:6px; accent-color:var(--accent); }
   #songs { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:4px; }
   #songs li { display:flex; align-items:center; gap:8px; padding:8px 10px; border-radius:8px; cursor:pointer; border:1px solid transparent; }
@@ -99,7 +100,9 @@
   .grading input { flex:1; min-width:90px; accent-color:var(--accent); }
   .grading output { min-width:48px; font-variant-numeric:tabular-nums; color:var(--text); }
   .grading button { justify-self:start; padding:2px 9px; }
-  .grading .ghint { grid-column:1 / -1; font-size:12px; }
+  .keys { display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px; border-radius:50%; border:1px solid var(--line); color:var(--dim); cursor:help; font-size:12px; }
+  html:not(.phone) #practice:not(.settings-open) .prow.small, html:not(.phone) #practice:not(.settings-open) #gradingPanel { display:none; }
+  #practiceSettings.on { background:#2b313a; border-color:#3c434d; }
   #gradingBtn.on { background:#2d4a39; border-color:#5fd38d; color:#c9f5d9; }
   .speed { color:var(--dim); font-size:13px; display:flex; align-items:center; gap:6px; }
   .speed select { font:inherit; background:#252a31; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
@@ -150,7 +153,7 @@
   html.phone header { padding:calc(env(safe-area-inset-top) + 14px) 16px 10px; border:none; }
   html.phone header h1 { font-size:28px; letter-spacing:-.01em; }
   html.phone header a { font-size:14px; }
-  html.phone header a[href="split-test.html"], html.phone #placeholder { display:none; }
+  html.phone #placeholder { display:none; }
   html.phone .layout { display:block; min-height:0; }
   html.phone aside { border:none; padding:4px 16px calc(24px + env(safe-area-inset-bottom)); gap:12px; }
   html.phone main { padding:0; }
@@ -255,7 +258,6 @@
 <body>
 <header>
   <h1>SongMatch</h1>
-  <a href="split-test.html">Split speed test</a>
 </header>
 <div class="layout">
   <aside>
@@ -264,9 +266,9 @@
       <div class="addrow">
         <span class="file"><button class="primary" id="addBtn">Choose MP3…</button><input type="file" id="addFile" accept="audio/*,.mp3,.wav,.m4a,.flac"></span>
         <!-- No accept filter: iPhones grey out file types they don't know. -->
-        <span class="file"><button id="importBtn" title="Add a song exported from SongMatch on another device or browser">Import song…</button><input type="file" id="importFile" multiple></span>
+        <span class="file"><button id="importBtn" title="Add a song exported with ⤓">Import song…</button><input type="file" id="importFile" multiple></span>
       </div>
-      <div class="hint" id="addHint">To practise on a phone: split the song on a computer, export it with ⤓ in the library, then import it on the phone.</div>
+      <div class="hint" id="addHint" hidden></div>
       <div id="addStatus"></div>
       <progress id="addBar" value="0" max="1" hidden></progress>
     </div>
@@ -274,7 +276,6 @@
     <div class="card">
       <h2>Library</h2>
       <ul id="songs"></ul>
-      <div class="empty" id="noSongs">No songs yet.</div>
     </div>
 
     <div class="card">
@@ -288,19 +289,19 @@
   </aside>
 
   <main>
-    <div id="placeholder">Add an MP3, or drag one here, to split it into vocal and instrumental and find the melody.<br>Each song is split once and kept in this browser.</div>
+    <div id="placeholder">Drop an MP3 here</div>
     <section id="song" hidden>
       <div class="songhead">
         <h2 id="title"></h2>
-        <button class="primary" id="play">Play</button>
+        <button class="primary" id="play" title="Play (Space)">Play</button>
         <span id="time">0:00 / 0:00</span>
         <div class="seg" id="mode">
           <button data-mode="mix" class="on">Full mix</button>
           <button data-mode="vocals">Vocal</button>
           <button data-mode="instrumental">Instrumental</button>
         </div>
-        <label class="toggle" title="Hear the notes of the piano roll on the piano instead of the vocal, and be graded on hitting those notes instead of on the pitch line (P)"><input type="checkbox" id="pianoMode"><span>Piano mode</span></label>
-        <label class="speed" title="Slow the song down without changing its pitch. Practice uses it too. (, slower · . faster)">Speed <select id="speed">
+        <label class="toggle" title="Sing to the notes on piano; graded on the notes (P)"><input type="checkbox" id="pianoMode"><span>Piano mode</span></label>
+        <label class="speed" title="Slower, same pitch (, .)">Speed <select id="speed">
           <option value="1">100%</option>
           <option value="0.9">90%</option>
           <option value="0.85">85%</option>
@@ -313,7 +314,7 @@
       </div>
       <div class="mixer">
         <label id="lvl-vocals-row">Vocal <input type="range" id="lvl-vocals" min="0" max="150" step="1"><output id="lvl-vocals-out"></output></label>
-        <label id="lvl-piano-row" hidden title="The notes on the piano, in Piano mode">Piano <input type="range" id="lvl-piano" min="0" max="150" step="1"><output id="lvl-piano-out"></output></label>
+        <label id="lvl-piano-row" hidden>Piano <input type="range" id="lvl-piano" min="0" max="150" step="1"><output id="lvl-piano-out"></output></label>
         <label>Instrumental <input type="range" id="lvl-instrumental" min="0" max="150" step="1"><output id="lvl-instrumental-out"></output></label>
         <label>Master <input type="range" id="lvl-master" min="0" max="150" step="1"><output id="lvl-master-out"></output></label>
       </div>
@@ -329,18 +330,19 @@
         <span id="analysing" hidden>Analysing…</span>
         <span class="sep"></span>
         <label title="Hide the melody so you sing it from memory (H)"><input type="checkbox" id="hideMelody"> Hide melody</label>
-        <label title="Faint note estimates over the pitch line (not graded). In Piano mode they're what you sing, so they always show."><input type="checkbox" id="showNotes" checked> Notes</label>
-        <label title="What the notes play: when you click one, and in Piano mode">Note sound <select id="pianoSound"><option value="grand">Grand piano</option><option value="electric">Electric piano</option></select></label>
+        <label title="Note boxes over the pitch line"><input type="checkbox" id="showNotes" checked> Notes</label>
+        <label title="What the notes play: when you click one, and in Piano mode">Note sound <select id="pianoSound"><option value="grand">Grand</option><option value="electric">Electric</option></select></label>
         <span class="sep"></span>
-        <span id="tempo" title="Detected tempo. Tap along to the beat while it plays (or press T) to line the grid up.">♩ –</span>
+        <span id="tempo" title="Tap the beat while playing (T) to line up the grid">♩ –</span>
         <button id="tempoHalf" title="Half the tempo">½×</button><button id="tempoDouble" title="Double the tempo">2×</button>
         <button id="tap" title="Tap on the beat while playing (T)">Tap</button>
+        <span class="keys mouse-only" title="Drag on the roll: new phrase (Alt: no snap) · Scroll: higher/lower notes · Click note names: fit · Space: play · ← →: 5 s · [ ]: phrase · H: hide melody · P: Piano · L: last take · O: loop · , .: speed · Double-click a fader: reset">?</span>
       </div>
       <div class="rollwrap"><canvas id="roll"></canvas>
         <div id="notebar" hidden>
           <span class="nl"><b id="noteLabel"></b><span id="noteLen"></span></span>
           <button id="noteDown" title="Down a semitone (↓)">▼</button><button id="noteUp" title="Up a semitone (↑)">▲</button>
-          <button id="noteSplit" title="Split at the playhead, or in the middle (S). Or double-click the note where you want it split.">Split</button>
+          <button id="noteSplit" title="Split (S, or double-click the note)">Split</button>
           <button id="noteDel" title="Delete this note (Delete)">Delete</button>
           <button id="noteUndo" title="Undo the last note edit (Ctrl/⌘+Z)">Undo</button>
           <button id="noteClose" title="Done (Esc)">✕</button>
@@ -353,24 +355,26 @@
           <button id="nextPhrase" title="Next phrase (])">▶</button>
           <span id="phraseInfo"></span>
           <span class="grow"></span>
-          <button id="loopBtn" disabled title="Loop this phrase with its pre-roll, just listening (O)">⟳ Loop</button>
+          <button id="loopBtn" disabled title="Loop the phrase (O)">⟳ Loop</button>
+          <button id="hearBtn" disabled title="Play your last take back (L)">▶ Take</button>
           <button class="primary" id="practiceBtn" disabled>Practice</button>
+          <button id="practiceSettings" title="Practice settings">⚙</button>
         </div>
         <div class="prow small">
           <span>In <button data-adj="t0:-1" title="One beat earlier">−</button><button data-adj="t0:1" title="One beat later">+</button></span>
           <span>Out <button data-adj="t1:-1" title="One beat earlier">−</button><button data-adj="t1:1" title="One beat later">+</button></span>
           <label>Pre-roll <select id="preroll"><option value="0">None</option><option value="2">2 beats</option><option value="4">1 bar</option><option value="8">2 bars</option></select></label>
           <label>Count-in <select id="countin"><option value="1">1 beat</option><option value="2">2 beats</option><option value="4">4 beats</option></select></label>
-          <label>Guide <span id="guideWhat">vocal</span> on your turn <select id="guide"><option value="0">Off</option><option value="0.3">Quiet</option><option value="1">Full</option></select></label>
-          <label title="How close in pitch and timing counts as a match">Grading <select id="strict">
-            <option value="easy">Easy (±50¢, ±0.25 s)</option>
-            <option value="normal">Normal (±35¢, ±0.12 s)</option>
-            <option value="strict">Strict (±25¢, ±0.06 s)</option>
-            <option value="pro">Pro (±15¢, ±0.04 s)</option>
+          <label>Guide <select id="guide"><option value="0">Off</option><option value="0.3">Quiet</option><option value="1">Full</option></select></label>
+          <label title="Easy ±50¢ ±0.25 s · Normal ±35¢ ±0.12 s · Strict ±25¢ ±0.06 s · Pro ±15¢ ±0.04 s">Grading <select id="strict">
+            <option value="easy">Easy</option>
+            <option value="normal">Normal</option>
+            <option value="strict">Strict</option>
+            <option value="pro">Pro</option>
             <option value="custom">Custom</option>
           </select></label>
           <button id="gradingBtn" title="Fine-tune how strict grading is">⚙ Grading settings</button>
-          <label><input type="checkbox" id="autoNext"> Next phrase once mastered</label>
+          <label><input type="checkbox" id="autoNext"> Auto-advance</label>
           <button id="delPhrase" disabled title="Delete this phrase (Delete)">Delete phrase</button>
           <button id="redetect" title="Find the phrases again from the melody">Re-detect phrases</button>
         </div>
@@ -378,30 +382,27 @@
           <label title="Off by this much or less: full credit">In tune within <input type="range" id="g-full" min="5" max="60" step="1"><output id="g-full-out"></output></label>
           <label title="Off by this much or more: no credit. Between the two, partial credit.">No credit past <input type="range" id="g-zero" min="10" max="150" step="1"><output id="g-zero-out"></output></label>
           <label title="How far each moment may be ahead of or behind the melody">Timing slack <input type="range" id="g-slack" min="0" max="300" step="5"><output id="g-slack-out"></output></label>
-          <label title="How late or early the whole take may be and still be lined up">Whole take late/early <input type="range" id="g-shift" min="0" max="500" step="10"><output id="g-shift-out"></output></label>
-          <label title="Where the melody line climbs or falls faster than this it's sliding between notes: those moments aren't graded. Lower skips more; far right grades everything.">Skip slides steeper than <input type="range" id="g-slide" min="5" max="41" step="1"><output id="g-slide-out"></output></label>
+          <label title="How late or early the whole take may be and still be lined up">Take offset <input type="range" id="g-shift" min="0" max="500" step="10"><output id="g-shift-out"></output></label>
+          <label title="Faster pitch moves count as slides: not graded. Far right: off. Not used in Piano mode.">Skip slides over <input type="range" id="g-slide" min="5" max="41" step="1"><output id="g-slide-out"></output></label>
           <label title="Score needed for a take to count as a pass">Pass mark <input type="range" id="g-pass" min="50" max="100" step="1"><output id="g-pass-out"></output></label>
           <label title="Passes in a row before a phrase is mastered">To master <input type="range" id="g-master" min="1" max="10" step="1"><output id="g-master-out"></output></label>
-          <button id="gradingReset" title="Back to Normal, slides over 15 st/s skipped, 80% pass mark, 3 in a row">Reset</button>
-          <div class="ghint">Moving a pitch or timing slider switches to Custom. Slides, pass mark and passes to master apply to every preset. Piano mode grades all of every note, so it skips no slides.</div>
+          <button id="gradingReset" title="Back to defaults">Reset</button>
         </div>
         <div class="prow small">
-          <button id="hearBtn" disabled title="Play your last take back (L)">▶ Hear last take</button>
-          <label>Play back <select id="hearMode">
-            <option value="take">My take only</option>
-            <option value="lr">Me left · original right</option>
-            <option value="rl">Original left · me right</option>
-            <option value="both">Me + original, centred</option>
+          <label title="Play back"><select id="hearMode">
+            <option value="take">Me only</option>
+            <option value="lr">Me L · original R</option>
+            <option value="rl">Original L · me R</option>
+            <option value="both">Me + original</option>
           </select></label>
-          <label><input type="checkbox" id="hearInst" checked> With instrumental</label>
-          <label><input type="checkbox" id="autoHear"> Play back after every take</label>
+          <label><input type="checkbox" id="hearInst" checked> + Instrumental</label>
+          <label><input type="checkbox" id="autoHear"> Auto-replay</label>
         </div>
-        <div id="pstatus">Pick a phrase in the strip under the waveform, or drag across the piano roll to make one, then press Practice. Use headphones: the mic shouldn't hear the backing.</div>
+        <div id="pstatus">🎧 Use headphones</div>
         <div class="meter" id="meterWrap" hidden><div id="meter"></div></div>
         <div id="presult"></div>
       </div>
-      <div class="hint touch-only">Tap either view to jump there. Swipe sideways on the piano roll (or drag along the waveform) to move through the song; swipe up and down to scroll the page. To make a phrase, press and hold on the piano roll, then drag; drag to the edge to keep going. Pinch to zoom.</div>
-      <div class="hint mouse-only">Click either view to jump there; drag across the piano roll to make a phrase (Alt: no beat snap; drag to the edge to keep going); swipe sideways on it to scrub, scroll up and down on it to see higher or lower notes (click the note names to fit them again). Space plays and pauses, ← → skip 5 s (or, with a note picked, step through the notes and play them), + / − or pinch to zoom, T taps the beat, [ ] change phrase, H hides the melody, P switches Piano mode, L plays your last take, O loops the phrase, , and . change the speed. Double-click a fader to reset it.</div>
+      <div class="hint touch-only">Swipe the roll: move · Pinch: zoom · Hold and drag: new phrase</div>
     </section>
   </main>
 </div>

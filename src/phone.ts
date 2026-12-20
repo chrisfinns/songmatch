@@ -25,12 +25,9 @@ export function setupPhone(back: () => void): boolean {
   if (!wantsPhone()) {
     // A phone in the full view gets a way back.
     if (coarse) {
-      const a = document.querySelector('header a')!;
       const link = el('a', '', 'Phone view');
       (link as HTMLAnchorElement).href = '?view=phone';
-      a.before(link);
-      (a as HTMLElement).style.marginLeft = '14px';
-      link.style.marginLeft = 'auto';
+      document.querySelector('header')!.append(link);
     }
     return false;
   }
@@ -87,7 +84,6 @@ export function setupPhone(back: () => void): boolean {
 
   const stat = el('div', 'pstat');
   stat.append(status, meter, result);
-  status.textContent = 'Pick a phrase, or hold and drag on the roll to make one.';
 
   hear.textContent = '▶ Take';
   hear.title = 'Play your last take back';
@@ -110,14 +106,14 @@ export function setupPhone(back: () => void): boolean {
     return s;
   };
   const speed = song.querySelector('.speed')!;
-  const full = el('a', 'fullview', 'Switch to the full view');
+  const full = el('a', 'fullview', 'Full view');
   (full as HTMLAnchorElement).href = '?view=full';
-  const hint = el('div', 'hint', 'Swipe sideways on the piano roll to move through the song (flick to coast), up or down to see higher or lower notes (tap the note names to fit them again). Drag along the waveform to jump. Press and hold on the roll, then drag, to make a phrase. Pinch to zoom. Tap a note to hear it and pick it; drag the picked note to move it (up or down: pitch, sideways: time), or its ends to make it shorter or longer. Piano: hear the notes on the piano instead of the vocal, and be graded on hitting them.');
+  const hint = el('div', 'hint', 'Swipe: move · Pinch: zoom · Hold and drag: new phrase · Tap a note: hear it, drag to fix it · Tap note names: fit · Piano: graded on the notes');
   sheet.append(head,
     section('Sound', mode, speed, song.querySelector('.mixer')!),
     section('Piano roll', song.querySelector('.rollbar')!),
-    section('Phrase & practice', phraseRow, grading),
-    section('Hearing your take', hearRow),
+    section('Practice', phraseRow, grading),
+    section('Your take', hearRow),
     hint, full);
   const backdrop = el('div', 'backdrop');
   document.body.append(backdrop, sheet);

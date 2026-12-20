@@ -33,6 +33,7 @@ const noteName = (m: number) => `${NOTE_NAMES[((m % 12) + 12) % 12]}${Math.floor
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 // Phones get their own app-style layout of the same controls (src/phone.ts).
 const PHONE = setupPhone(() => closeSong());
+const TOUCH = PHONE || matchMedia('(pointer: coarse)').matches;
 
 // Grading in force: the pitch/timing tolerances (a preset's, or your own),
 // the pass mark and how many passes in a row master a phrase. Remembered.
@@ -56,8 +57,9 @@ async function refreshLibrary() {
   for (const s of songs) {
     const li = document.createElement('li');
     li.className = current?.id === s.id ? 'sel' : '';
-    li.innerHTML = `<div class="t"><div class="name"></div><div class="sub">${fmtTime(s.duration)} · ${s.notes.length} notes · ${fmtMB(s.bytes)}</div></div><button class="exp" title="Export this song, to import it on another device">⤓</button><button class="del" title="Delete this song">×</button>`;
+    li.innerHTML = `<div class="t"><div class="name"></div><div class="sub">${fmtTime(s.duration)}</div></div><button class="exp" title="Export, to import on your phone">⤓</button><button class="del" title="Delete this song">×</button>`;
     li.querySelector('.name')!.textContent = s.title;
+    li.title = `${s.notes.length} notes · ${fmtMB(s.bytes)}`;
     li.onclick = () => {
       openSong(s); // shows the song view at once, then loads the audio
       // Phones stack the library above the song: bring the song into view.
@@ -66,14 +68,15 @@ async function refreshLibrary() {
     li.querySelector<HTMLButtonElement>('.exp')!.onclick = (e) => { e.stopPropagation(); exportSong(s, e.currentTarget as HTMLButtonElement); };
     li.querySelector<HTMLButtonElement>('.del')!.onclick = async (e) => {
       e.stopPropagation();
-      if (!confirm(`Delete “${s.title}”? You'd have to split it again to get it back.`)) return;
+      if (!confirm(`Delete “${s.title}” and its practice progress?`)) return;
       if (current?.id === s.id) closeSong();
       await deleteSong(s.id);
       refreshLibrary();
     };
     ul.appendChild(li);
   }
-  $('noSongs').hidden = songs.length > 0;
+  ul.closest<HTMLElement>('.card')!.hidden = !songs.length;
+  $('addHint').hidden = !isIOS || songs.length > 0; // iPhone/iPad: how to get songs on, until there are some
   refreshStorage();
 }
 
@@ -91,14 +94,14 @@ async function refreshStorage() {
 }
 
 $('clearSongs').onclick = async () => {
-  if (!confirm(`Delete all ${songs.length} songs? Each would have to be split again.`)) return;
+  if (!confirm(`Delete all ${songs.length} songs and their practice progress?`)) return;
   closeSong();
   await clearSongs();
   refreshLibrary();
 };
 
 $('clearModel').onclick = async () => {
-  if (!confirm(`Delete the splitter (${MODEL_MB} MB)? Your songs stay. It downloads again the next time you add a song.`)) return;
+  if (!confirm('Delete the splitter? Songs stay.')) return;
   await clearModel();
   refreshStorage();
 };
@@ -185,11 +188,13 @@ const busy = (on: boolean) => {
 };
 const adding = () => !addBar.hidden; // a split or import is running
 
-if (isIOS) $('addHint').textContent = 'iPhone and iPad can’t split songs: they haven’t the memory. Split the song on a computer, export it with ⤓ in the library there, then import it here.';
+if (isIOS) $('addHint').textContent = 'Split songs on a computer, export them with ⤓, then import them here.';
+// No splitting on iPhone/iPad, so no Choose MP3 in the phone view there (other phones keep it: it's their only way in).
+if (isIOS && PHONE) $('addBtn').parentElement!.style.display = 'none';
 {
   const crashed = JSON.parse(localStorage.getItem(SPLITTING) || 'null');
   splitEnded();
-  if (crashed) setAdd(`The page reloaded while splitting “${crashed.title}”: the browser ran out of memory. Splitting needs about 3 GB. Split it on a computer, export it, and import it here.`, true);
+  if (crashed) setAdd(`Ran out of memory splitting “${crashed.title}”. Split it on a computer.`, true);
 }
 
 addFile.onchange = () => {
@@ -209,7 +214,7 @@ async function addFiles(files: File[]) {
 }
 
 async function addAudio(file: File) {
-  if (isIOS && !confirm('Splitting needs about 3 GB of memory, more than iPhone and iPad browsers allow, so the page will most likely reload. Split on a computer and import the song instead.\n\nTry anyway?')) return;
+  if (isIOS && !confirm('This will probably crash (splitting needs ~3 GB). Try anyway?')) return;
   busy(true);
   addBar.value = 0;
   try {
@@ -317,7 +322,7 @@ async function importSongs(files: File[]) {
     setAdd(`Importing “${file.name}”…`);
     try {
       let { meta, stems } = await readSongFile(file);
-      if (songs.some((s) => s.id === meta.id) && !confirm(`“${meta.title}” is already in your library. Replace it with the imported copy (and its practice progress)?`)) continue;
+      if (songs.some((s) => s.id === meta.id) && !confirm(`Replace “${meta.title}” and its progress with the imported copy?`)) continue;
       if (meta.stemFormat !== 'mp3') { // a file from before MP3
         setAdd(`Compressing “${meta.title}”…`);
         stems = await packStems(stems, meta.sampleRate, meta.title);
@@ -334,7 +339,7 @@ async function importSongs(files: File[]) {
   }
   busy(false);
   if (failed.length) setAdd(`Could not import ${failed.join('; ')}.${failed.some((f) => f.includes('not a SongMatch')) ? ' To add an MP3, use Choose MP3 instead.' : ''}`, true);
-  else setAdd(last ? `Imported “${last.title}”.` : '');
+  else setAdd(''); // the song opening says it
   if (last) openSong(last);
 }
 
@@ -363,7 +368,7 @@ worker.onmessage = async (e) => {
       addBar.value = m.total ? (m.step / m.total) * 0.95 : 0;
       if (m.step > 0) {
         const eta = (m.elapsed / m.step) * (m.total - m.step) / 1000;
-        setAdd(`Splitting vocal from instrumental… about ${Math.ceil(eta)} s left`);
+        setAdd(`Splitting… ${Math.ceil(eta)} s left`);
       }
     } else addBar.value = 0.95 + 0.05 * m.step;
   } else if (m.type === 'done') {
@@ -398,7 +403,7 @@ worker.onmessage = async (e) => {
       meta.bytes = stemBytes(stems);
       setAdd('Saving…');
       await saveSong(meta, stems);
-      setAdd(`Added “${meta.title}” (split in ${Math.round(m.timings.split / 1000)} s).`);
+      setAdd(''); // the song opening says it
       await refreshLibrary();
       openSong(meta, raw);
     } catch (err: any) {
@@ -762,7 +767,7 @@ function showAnalysing() {
 $<HTMLSelectElement>('sensitivity').onchange = (e) => {
   const sel = e.target as HTMLSelectElement;
   if (!current) return;
-  if (current.notesEdited && !confirm('Detecting the pitch again replaces the notes you’ve edited. Go ahead?')) {
+  if (current.notesEdited && !confirm('Re-detect the notes? Your note edits are lost.')) {
     sel.value = current.analysis?.sensitivity ?? DEFAULT_SENSITIVITY;
     return;
   }
@@ -792,7 +797,7 @@ async function onTempo(m: { id: string; tempo: Tempo | null }) {
 
 function showTempo() {
   const t = current?.tempo;
-  $('tempo').textContent = t ? `♩ ${t.bpm.toFixed(1)}${t.tapped ? ' ✓' : ''}` : current?.tempo === null ? '♩ none found' : '♩ …';
+  $('tempo').textContent = t ? `♩ ${Math.round(t.bpm)}` : current?.tempo === null ? '♩ –' : '♩ …';
   for (const id of ['tempoHalf', 'tempoDouble', 'tap']) $<HTMLButtonElement>(id).disabled = !t;
 }
 
@@ -845,10 +850,8 @@ function showPianoMode() {
   document.documentElement.classList.toggle('piano-mode', pianoMode);
   const solo = document.querySelector<HTMLButtonElement>('#mode button[data-mode=vocals]')!;
   solo.textContent = pianoMode ? 'Piano' : 'Vocal';
-  solo.title = pianoMode ? 'The notes on the piano, without the instrumental' : 'The vocal alone';
   $('lvl-vocals-row').hidden = pianoMode;
   $('lvl-piano-row').hidden = !pianoMode;
-  $('guideWhat').textContent = pianoMode ? 'piano' : 'vocal';
   notesBox.disabled = pianoMode;
   notesBox.checked = showNotes || pianoMode;
 }
@@ -943,13 +946,20 @@ function showPhrase() {
     const r = phraseLoop();
     if (r && (!loopRange || r.a !== loopRange.a || r.b !== loopRange.b)) { offset = r.a; play(); }
   }
-  if (!p) { $('phraseName').textContent = ps.length ? 'No phrase selected' : 'No phrases found'; $('phraseInfo').textContent = ''; return; }
+  if (!p) {
+    $('phraseName').textContent = ps.length ? 'No phrase selected' : `${TOUCH ? 'Hold and drag' : 'Drag'} on the roll to make a phrase`;
+    $('phraseName').title = $('phraseInfo').textContent = '';
+    return;
+  }
   const n = notesIn(current!.notes, p).length;
   const st = status(p);
   const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
   $('phraseName').textContent = `Phrase ${ps.indexOf(p) + 1} of ${ps.length}`;
-  $('phraseInfo').textContent = `${fmt(p.t0)}–${fmt(p.t1)} · ${n} notes · ` +
-    (st === 'mastered' ? 'mastered' : st === 'new' ? 'not tried yet' : `${p.streak}/${grading.mastered} in a row`);
+  $('phraseName').title = `${fmt(p.t0)}–${fmt(p.t1)} · ${n} notes`;
+  // Progress only: a dot per pass in a row towards mastering it.
+  const streak = Math.min(p.streak, grading.mastered);
+  $('phraseInfo').textContent = st === 'mastered' ? '✓ Mastered' : st === 'new' ? '' : '●'.repeat(streak) + '○'.repeat(grading.mastered - streak);
+  $('phraseInfo').title = st === 'mastered' || st === 'new' ? '' : `${p.streak} of ${grading.mastered} passes in a row`;
 }
 
 async function savePhrase(p: Phrase) {
@@ -973,7 +983,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-adj]').forEach((b) => {
 
 $('redetect').onclick = async () => {
   if (!current) return;
-  if (phrases().some((p) => p.attempts.length) && !confirm('Find the phrases again? Their scores and streaks are reset.')) return;
+  if (phrases().some((p) => p.attempts.length) && !confirm('Re-detect phrases? Scores and phrase edits are lost.')) return;
   current.phrases = detectPhrases(current.notes, current.tempo ?? null);
   selected = current.phrases[0]?.id ?? null;
   await updateSong(current);
@@ -1005,7 +1015,7 @@ const GRADING_UI: [keyof Grading, string, number, (v: number) => string][] = [
   ['maxShift', 'g-shift', 1000, (v) => `±${(v / 1000).toFixed(2)} s`],
   ['slide', 'g-slide', 1, (v) => (v > SLIDE_MAX ? 'off' : `${v} st/s`)],
   ['pass', 'g-pass', 100, (v) => `${v}%`],
-  ['mastered', 'g-master', 1, (v) => `${v} in a row`],
+  ['mastered', 'g-master', 1, (v) => `${v}×`],
 ];
 // The slide slider's far right is "off" (grade slides too), stored as 0.
 const SLIDE_MAX = 40;
@@ -1163,8 +1173,17 @@ function click(when: number, accent: boolean) {
   o.stop(when + 0.08);
 }
 
-if (!PHONE && matchMedia('(pointer: coarse)').matches) {
-  $('pstatus').textContent = 'Tap a phrase in the strip under the waveform, or press and hold on the piano roll and drag to make one, then press Practice. Use headphones: the mic shouldn’t hear the backing.';
+// Practice settings (the rows under the phrase, and grading) fold away behind
+// ⚙ in the full view. Remembered. The phone keeps them in its settings sheet.
+{
+  const KEY = 'songmatch-practice-settings';
+  const show = (on: boolean) => { $('practice').classList.toggle('settings-open', on); $('practiceSettings').classList.toggle('on', on); };
+  show(localStorage.getItem(KEY) === 'open');
+  $('practiceSettings').onclick = () => {
+    const on = !$('practice').classList.contains('settings-open');
+    show(on);
+    localStorage.setItem(KEY, on ? 'open' : 'closed');
+  };
 }
 const pstatus = (text: string, sing = false) => { $('pstatus').textContent = text; $('pstatus').className = sing ? 'sing' : ''; };
 const later = (ctxTime: number, fn: () => void) => {
@@ -1212,7 +1231,7 @@ function stopPractice() {
   $('practiceBtn').textContent = 'Practice';
   $('practiceBtn').classList.remove('stop');
   $('meterWrap').hidden = true;
-  if (!/Score|Can't/.test($('pstatus').textContent || '')) pstatus('Stopped.');
+  if (!/Mastered|Can't/.test($('pstatus').textContent || '')) pstatus('');
   draw();
 }
 
@@ -1238,7 +1257,7 @@ function rep() {
   const T0 = actx.currentTime + Math.max(0.15, player.lead());
   practice.hold = from;
   const listenEnd = playSeg(T0, from, dur, melody, levels.instrumental, vs);
-  pstatus(rate === 1 ? 'Listen…' : `Listen… (${Math.round(rate * 100)}% speed)`);
+  pstatus(rate === 1 ? 'Listen…' : `Listen… ${Math.round(rate * 100)}%`);
 
   const beatCtx = P / rate;
   // The count-in carries on the beat where the listen ends; your turn comes in on the beat after it.
@@ -1359,7 +1378,7 @@ function hearTake(after?: () => void) {
   requestAnimationFrame(loop);
   const t = window.setTimeout(() => {
     stopHearing();
-    if (after) after(); else pstatus('Press Practice to go again, or L to hear it again.');
+    if (after) after(); else pstatus('');
   }, (T0 + dur - actx.currentTime) * 1000 + 100);
   (after ? practice.timers : hearTimers).push(t);
 }
@@ -1369,17 +1388,16 @@ function showResult(g: LineGrade, p: Phrase, rate = 1, ng: NotesGrade | null = n
   const pct = Math.round(g.score * 100);
   const pass = p.attempts[p.attempts.length - 1].pass;
   const st = status(p);
-  pstatus(`Score ${pct}% ${ng ? 'on the notes' : 'on pitch'} · ` + (st === 'mastered' ? 'Mastered!' : pass ? `${p.streak}/${grading.mastered} in a row` : 'again'));
-  const notes: string[] = [];
-  if (ng && !ng.notes.length) notes.push('This phrase has no notes to sing.');
-  else if (!g.sungAny) notes.push("Didn't hear you: check the mic and its level.");
-  else {
-    if (ng) notes.push(`${ng.hits} of ${ng.notes.length} notes hit. Green: hit. Amber: close. Red: missed.`);
-    else notes.push('Green on the line: you matched it. Red: you missed it.' + (g.skipped > 0.005 ? ' Blue: slides between notes, not graded.' : ''));
-    // shift is in song time; slowed down, you were that much more out in real time.
-    if (g.shift) notes.push(`You were ${Math.abs(g.shift / rate).toFixed(1)} s ${g.shift > 0 ? 'late' : 'early'} overall (allowed).`);
-  }
-  $('presult').innerHTML = `<span class="score ${pass ? 'pass' : 'fail'}">${pct}%</span>` + notes.map((n) => `<span class="note">${n}</span>`).join('');
+  // The score once, big; the colours on the roll say what was hit. At most one
+  // short note, when there's something it can't show.
+  pstatus(st === 'mastered' ? 'Mastered!' : '');
+  let note = '';
+  if (ng && !ng.notes.length) note = 'No notes to sing';
+  else if (!g.sungAny) note = "Didn't hear you: check the mic";
+  else if (ng) note = `${ng.hits}/${ng.notes.length} notes`;
+  // shift is in song time; slowed down, you were that much more out in real time.
+  else if (g.shift) note = `${Math.abs(g.shift / rate).toFixed(1)} s ${g.shift > 0 ? 'late' : 'early'}`;
+  $('presult').innerHTML = `<span class="score ${pass ? 'pass' : 'fail'}">${pct}%</span>` + (note ? `<span class="note">${note}</span>` : '');
 }
 
 function closeSong() {
