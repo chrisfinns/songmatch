@@ -41,7 +41,6 @@
   #songs button.exp:hover { color:var(--accent); }
   .addrow { display:flex; flex-wrap:wrap; gap:8px; }
   .ytrow { display:flex; gap:8px; margin-top:10px; }
-  .ytrow[hidden] { display:none; }
   .ytrow input { flex:1; min-width:0; font:inherit; padding:7px 10px; border-radius:8px; border:1px solid var(--line); background:#15181c; color:var(--text); }
   .ytrow input:focus { outline:none; border-color:var(--accent); }
   .ytrow input.bad { border-color:var(--bad); }
@@ -264,10 +263,6 @@
         <!-- No accept filter: iPhones grey out file types they don't know. -->
         <span class="file"><button id="importBtn" title="Add a song exported from SongMatch on another device or browser">Import song…</button><input type="file" id="importFile" multiple></span>
       </div>
-      <form class="ytrow" id="ytForm" title="Opens the MP3 download page in a new tab. Download the MP3 there, then drag it onto SongMatch.">
-        <input type="text" id="ytUrl" placeholder="YouTube link" autocomplete="off" spellcheck="false" inputmode="url">
-        <button type="submit" id="ytBtn">Get MP3</button>
-      </form>
       <div class="hint" id="addHint">To practise on a phone: split the song on a computer, export it with ⤓ in the library, then import it on the phone.</div>
       <div id="addStatus"></div>
       <progress id="addBar" value="0" max="1" hidden></progress>

@@ -37,9 +37,14 @@ which multi-threaded WASM needs. `vercel.json` sets the same headers in producti
   from `model/manifest.json`. To re-split after changing the model:
   `split -n 2 -d -a 1 htdemucs.onnx model/htdemucs.onnx.part` and update the manifest.
 
-## Songs from YouTube
+## Songs from YouTube (personal use)
 
-Paste a YouTube link under **Add a song** and press **Get MP3** (or Enter). The
+**Off unless you turn it on**, so the site doesn't offer it to anyone else. Open the
+site once with `?youtube=on` to turn it on in that browser (it's remembered), or
+`?youtube=off` to turn it off again. To leave it out of the app entirely, build with
+`SONGMATCH_YOUTUBE=off` (e.g. as an environment variable on a public Vercel project).
+
+Once on, paste a YouTube link under **Add a song** and press **Get MP3** (or Enter). The
 [SOS YouTube](https://www.sosyoutube.com) download page for the video opens in a new
 tab. Download **MP3 – 320kbps** there, then drag the file anywhere onto SongMatch. An
 MP3, or a `.songmatch` file, can be dropped onto the page any time. Video tags like

@@ -14,6 +14,8 @@ await build({
   outdir: 'dist',
   sourcemap: true,
   logLevel: 'info',
+  // SONGMATCH_YOUTUBE=off builds the app without the YouTube link box (src/youtube.ts).
+  dropLabels: process.env.SONGMATCH_YOUTUBE === 'off' ? ['youtube'] : [],
 });
 
 cpSync('web', 'dist', { recursive: true });

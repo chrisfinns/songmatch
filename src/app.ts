@@ -176,27 +176,43 @@ async function addAudio(file: File) {
   }
 }
 
-// ---------------------------------------------------------------- from YouTube and by dropping
+// ---------------------------------------------------------------- from YouTube (personal use only)
 
 // SongMatch can't download from YouTube itself (src/youtube.ts): a pasted link
 // opens the MP3 download page in a new tab, and the MP3 is dragged back in.
-const ytForm = $<HTMLFormElement>('ytForm');
-const ytUrl = $<HTMLInputElement>('ytUrl');
-ytForm.hidden = PHONE || isIOS; // nowhere to go: these can't split
-ytUrl.oninput = () => ytUrl.classList.remove('bad');
-ytForm.onsubmit = (e) => {
-  e.preventDefault();
-  const id = youtubeId(ytUrl.value);
-  if (!id) {
-    ytUrl.classList.add('bad');
-    if (!adding()) setAdd('That isn’t a YouTube video link.', true);
-    ytUrl.focus();
-    return;
+// Off unless asked for, so the site doesn't offer it to anyone else:
+// ?youtube=on turns it on in this browser (remembered), ?youtube=off turns it
+// off. Built with SONGMATCH_YOUTUBE=off, the app leaves it out altogether
+// (scripts/build.mjs drops this labelled block).
+youtube: {
+  const KEY = 'songmatch-youtube';
+  const asked = new URLSearchParams(location.search).get('youtube');
+  if (asked === 'on' || asked === 'off') localStorage.setItem(KEY, asked);
+  if (localStorage.getItem(KEY) === 'on' && !PHONE && !isIOS) { // phones can't split
+    const form = document.createElement('form');
+    form.className = 'ytrow';
+    form.title = 'Opens the MP3 download page in a new tab. Download the MP3 there, then drag it onto SongMatch.';
+    form.innerHTML = '<input type="text" placeholder="YouTube link" autocomplete="off" spellcheck="false" inputmode="url"><button type="submit">Get MP3</button>';
+    $('addHint').before(form);
+    const url = form.querySelector('input')!;
+    url.oninput = () => url.classList.remove('bad');
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const id = youtubeId(url.value);
+      if (!id) {
+        url.classList.add('bad');
+        if (!adding()) setAdd('That isn’t a YouTube video link.', true);
+        url.focus();
+        return;
+      }
+      window.open(downloadPage(id), '_blank', 'noopener');
+      url.value = '';
+      if (!adding()) setAdd('Download page opened in a new tab. Download “MP3 – 320kbps”, then drag the file onto this page.');
+    };
   }
-  window.open(downloadPage(id), '_blank', 'noopener');
-  ytUrl.value = '';
-  if (!adding()) setAdd('Download page opened in a new tab. Download “MP3 – 320kbps”, then drag the file onto this page.');
-};
+}
+
+// ---------------------------------------------------------------- adding by dropping
 
 // Drop an MP3 (or a .songmatch file) anywhere on the page.
 const dropzone = $('dropzone');
