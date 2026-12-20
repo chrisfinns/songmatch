@@ -1072,9 +1072,9 @@ function rep() {
   const pre = Number($<HTMLSelectElement>('preroll').value) * P;
   const count = Number($<HTMLSelectElement>('countin').value);
   const guide = Number($<HTMLSelectElement>('guide').value);
-  const from = Math.max(0, p.t0 - pre);
-  const listenDur = p.t1 - from;
-  const turnDur = p.t1 + 0.4 - from;
+  // Pre-roll + phrase, from beat to beat, so the count-in and your turn land in time.
+  const { a: from, b: to } = beatLoop(current.tempo, p.t0, p.t1, pre);
+  const dur = to - from;
   const vs = target(), session = practice.session;
   const melody = vs === 'notes' ? levels.piano : levels.vocals;
 
@@ -1082,11 +1082,12 @@ function rep() {
   const rate = player.speed;
   const T0 = actx.currentTime + Math.max(0.15, player.lead());
   practice.hold = from;
-  const listenEnd = playSeg(T0, from, listenDur, melody, levels.instrumental, vs);
+  const listenEnd = playSeg(T0, from, dur, melody, levels.instrumental, vs);
   pstatus(rate === 1 ? 'Listen…' : `Listen… (${Math.round(rate * 100)}% speed)`);
 
   const beatCtx = P / rate;
-  const clickStart = listenEnd + 0.3;
+  // The count-in carries on the beat where the listen ends; your turn comes in on the beat after it.
+  const clickStart = current.tempo ? listenEnd : listenEnd + 0.3;
   for (let k = 0; k < count; k++) click(clickStart + k * beatCtx, k === 0);
   later(clickStart - 0.1, () => pstatus(`Your turn in ${count}…`));
   const turn = clickStart + count * beatCtx;
@@ -1094,17 +1095,19 @@ function rep() {
     recorder.begin();
     Object.assign(live, { on: true, ctxStart: turn + heardDelay() + recorder.inputLatency, songStart: from, rate, phraseId: p.id, vs, pts: [] });
   });
-  const turnEnd = playSeg(turn, from, turnDur, guide * melody, levels.instrumental, vs);
+  const turnEnd = playSeg(turn, from, dur, guide * melody, levels.instrumental, vs);
+  // The music stops on the beat; the mic listens a moment longer for a late last note.
+  const micEnd = turnEnd + 0.4 / rate;
   later(turn + Math.max(0, (p.t0 - from) / rate - 0.2), () => { pstatus('Sing!', true); $('meterWrap').hidden = false; });
 
   const lat = heardDelay() + recorder.inputLatency; // you hear late, and the mic hears you late
-  later(turnEnd + lat + 0.05, () => {
+  later(micEnd + lat + 0.05, () => {
     $('meterWrap').hidden = true;
     live.on = false;
     // Song time `from` was heard at ctx time `turn + heardDelay`; you sang it back
     // and the mic got it `inputLatency` later.
     const windowStart = turn + lat;
-    const audio = recorder.end(windowStart, turnEnd + lat);
+    const audio = recorder.end(windowStart, micEnd + lat);
     pstatus('Scoring…');
     const id = `${p.id}:${++practice.rep}`;
     takes.set(id, { phraseId: p.id, start: from, rate, audio: audio.slice(), vs, session });
