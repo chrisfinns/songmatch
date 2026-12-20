@@ -48,9 +48,12 @@
   #dropzone[hidden] { display:none; }
   .empty { color:var(--dim); font-size:13px; }
   .stats { font-size:13px; color:var(--dim); display:grid; gap:4px; margin-bottom:12px; }
+  .stats > div { display:flex; justify-content:space-between; gap:8px; }
   .stats b { color:var(--text); font-weight:500; }
-  .stack { display:flex; flex-direction:column; gap:8px; }
-  .stack button { text-align:left; }
+  .stats .ok { color:var(--accent); }
+  .stats .bad { color:var(--bad); }
+  .stack { display:flex; gap:8px; }
+  .stack button { flex:1; padding:7px 6px; white-space:nowrap; }
   #song[hidden], #placeholder[hidden] { display:none; }
   #placeholder { color:var(--dim); margin-top:80px; text-align:center; }
   .songhead { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:14px; }
@@ -278,8 +281,8 @@
       <h2>Storage</h2>
       <div class="stats" id="storage"></div>
       <div class="stack">
-        <button class="danger" id="clearSongs">Clear all songs</button>
-        <button class="danger" id="clearModel">Clear separation model</button>
+        <button class="danger" id="clearSongs">Clear songs</button>
+        <button class="danger" id="clearModel" title="Delete the splitter. It downloads again the next time you add a song.">Clear splitter</button>
       </div>
     </div>
   </aside>

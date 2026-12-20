@@ -82,10 +82,10 @@ async function refreshStorage() {
   const model = await modelCached();
   const u = await usage();
   $('storage').innerHTML = `
-    <div>Songs: <b>${songs.length}</b> · <b>${fmtMB(songBytes)}</b></div>
-    <div>Separation model: <b>${model ? `cached (${MODEL_MB} MB)` : 'not downloaded'}</b></div>
-    ${storageNote ? `<div>${storageNote}</div>` : ''}
-    ${u ? `<div>This site in total: <b>${fmtMB(u.used)}</b> of ${fmtMB(u.quota)} available <span title="The browser updates this figure with a delay after you clear something">(updates with a delay)</span></div>` : ''}`;
+    <div><span>Songs</span><b>${songs.length} · ${fmtMB(songBytes)}</b></div>
+    <div title="The model that splits a song into vocal and instrumental${model ? '' : `. It downloads (${MODEL_MB} MB) the first time you add a song`}"><span>Splitter</span><b>${model ? `${MODEL_MB} MB` : 'none'}</b></div>
+    ${u ? `<div title="Everything this site keeps in the browser, of ${fmtMB(u.quota)} allowed. Updates with a delay."><span>Total</span><b>${fmtMB(u.used)}</b></div>` : ''}
+    ${storageNote}`;
   $<HTMLButtonElement>('clearSongs').disabled = songs.length === 0;
   $<HTMLButtonElement>('clearModel').disabled = !model;
 }
@@ -98,7 +98,7 @@ $('clearSongs').onclick = async () => {
 };
 
 $('clearModel').onclick = async () => {
-  if (!confirm(`Clear the separation model? Your songs stay. The next song you add downloads it again (${MODEL_MB} MB).`)) return;
+  if (!confirm(`Delete the splitter (${MODEL_MB} MB)? Your songs stay. It downloads again the next time you add a song.`)) return;
   await clearModel();
   refreshStorage();
 };
@@ -128,14 +128,15 @@ async function packStems(stems: Record<Stem, StoredStem>, rate: number, title = 
 
 // Songs from before MP3 storage keep 16-bit stems (about 60 MB a song):
 // compress them in the background when the app starts, one at a time.
-let storageNote = '';
+let storageNote = ''; // a line of HTML under the figures
+const esc = (t: string) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 async function compressOldSongs() {
   const old = songs.filter((s) => s.stemFormat !== 'mp3');
   if (!old.length) return;
   let before = 0, after = 0, done = 0;
   const failed: string[] = [];
   for (const [k, s] of old.entries()) {
-    storageNote = `Compressing older songs to save space… ${k + 1} of ${old.length}`;
+    storageNote = `<div title="Making older songs smaller (MP3)">Compressing ${k + 1} of ${old.length}…</div>`;
     refreshStorage();
     try {
       const [vocals, instrumental] = await Promise.all(STEMS.map((st) => loadStoredStem(s.id, st)));
@@ -152,9 +153,9 @@ async function compressOldSongs() {
     }
   }
   storageNote = [
-    done && `Compressed ${done} song${done > 1 ? 's' : ''} to MP3: ${fmtMB(before)} → ${fmtMB(after)}. Vocal and instrumental line up with the originals to the sample (checked at the start, middle and end).`,
-    failed.length && `Left as they were: ${failed.join(', ')}.`,
-  ].filter(Boolean).join(' ');
+    done && `<div class="ok" title="${done} song${done > 1 ? 's' : ''} compressed to MP3: ${fmtMB(before)} → ${fmtMB(after)}. Vocal and instrumental checked against the originals: they line up to the sample.">✓ Saved ${fmtMB(before - after)}</div>`,
+    failed.length && `<div class="bad" title="${esc(failed.join('\n'))}">${failed.length} song${failed.length > 1 ? 's' : ''} left full size</div>`,
+  ].filter(Boolean).join('');
   refreshLibrary();
 }
 
