@@ -88,10 +88,17 @@ delay that depends on the browser (1105 samples in Chromium), so each stem keeps
 short slice of its original audio and the decoded stem is lined up with it again:
 the melody and beat grid were found on the original. `src/codec/`.
 
+Every stem is checked before its 16-bit audio is let go: it's decoded again and
+compared with the original near the start, middle and end of the song. If the vocal
+or the instrumental is off by even one sample anywhere (out of step with the melody,
+with the other stem, or drifting), the song keeps its 16-bit audio. The results go to
+the browser console ("MP3 check …").
+
 Songs added before this were kept as 16-bit audio (about 60 MB each). The app
-compresses them in the background when it starts, one at a time, and only replaces
-a song's audio once the MP3 decodes. Older `.songmatch` exports still import, and are
-compressed as they come in. The browser can take a while to hand the freed space back.
+compresses them in the background when it starts, one at a time, and says in the
+Storage panel how much it saved. Older `.songmatch` exports still import, and are
+compressed as they come in. Chromium frees the space at once; don't clear the site's
+data in the browser to get it back: that deletes the songs.
 
 ## Measured
 

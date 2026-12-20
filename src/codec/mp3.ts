@@ -17,12 +17,13 @@ const MAX_LAG = 3072;
 const SURE = 0.8; // correlation needed to trust a lag
 const LAG_KEY = 'songmatch-mp3-lag';
 
-/** The loudest SYNC_LEN-sample stretch of the stem (mono mix), to line up by. */
-export function pickSync(chs: Int16Array[]): Sync {
+/** The loudest SYNC_LEN-sample stretch of the stem (mono mix), to line up
+ *  by; only stretches starting in [from, to) if given. */
+export function pickSync(chs: Int16Array[], from = 0, to = Infinity): Sync {
   const n = chs[0].length;
   const mono = (i: number) => (chs.length > 1 ? (chs[0][i] + chs[1][i]) >> 1 : chs[0][i]);
-  const first = -MIN_LAG;
-  const last = n - SYNC_LEN - MAX_LAG;
+  const first = Math.max(-MIN_LAG, from);
+  const last = Math.min(n - SYNC_LEN - MAX_LAG, to);
   let at = Math.max(0, Math.min(first, n - SYNC_LEN));
   let best = -1;
   for (let s = first; s <= last; s += SYNC_LEN / 2) {
@@ -37,7 +38,7 @@ export function pickSync(chs: Int16Array[]): Sync {
 
 /** Where the original's sync slice sits in the decoded audio, relative to
  *  where it was: the lag, and how alike they are there (correlation, 0–1). */
-export function findLag(decoded: Float32Array[], sync: Sync): { lag: number; score: number } {
+export function findLag(decoded: ArrayLike<number>[], sync: Sync): { lag: number; score: number } {
   const { at, ref } = sync;
   const L = ref.length;
   const from = Math.max(MIN_LAG, -at);
@@ -60,6 +61,19 @@ export function findLag(decoded: Float32Array[], sync: Sync): { lag: number; sco
     if (score > best.score) best = { lag: from + k, score };
   }
   return best;
+}
+
+/** Checks decoded audio against the original it came from, near the start,
+ *  middle and end: how far off it is at each (in samples; 0 is lined up), or
+ *  null where it's too quiet to tell. Off anywhere means it isn't lined up;
+ *  off by more at the end than the start would mean it drifts. */
+export function offsets(original: Int16Array[], decoded: Int16Array[]): (number | null)[] {
+  const n = original[0].length;
+  return [0, 1, 2].map((k) => {
+    const sync = pickSync(original, Math.floor((k * n) / 3), Math.floor(((k + 1) * n) / 3));
+    const { lag, score } = findLag(decoded, sync);
+    return score >= SURE ? lag : null;
+  });
 }
 
 /** The decoded audio moved back by `lag` samples, cut to `length`, as 16-bit. */

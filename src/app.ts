@@ -14,7 +14,7 @@ import { Recorder } from './practice/recorder.ts';
 import { eventsBetween, runEnd, type Run } from './playback/notes.ts';
 import { Piano, type PianoSound } from './playback/piano.ts';
 import { StemPlayer } from './playback/player.ts';
-import { decodeStem, encodeStem, type Mp3Stem } from './codec/mp3.ts';
+import { decodeStem, encodeStem, offsets, type Mp3Stem } from './codec/mp3.ts';
 import {
   clearModel, clearSongs, deleteSong, isMp3, listSongs, loadStem, loadStoredStem, modelCached, replaceStems, saveSong,
   stemBytes, STEMS, updateSong, usage, type SongMeta, type Stem, type StoredStem,
@@ -84,7 +84,7 @@ async function refreshStorage() {
   $('storage').innerHTML = `
     <div>Songs: <b>${songs.length}</b> · <b>${fmtMB(songBytes)}</b></div>
     <div>Separation model: <b>${model ? `cached (${MODEL_MB} MB)` : 'not downloaded'}</b></div>
-    ${compressing ? `<div>${compressing}</div>` : ''}
+    ${storageNote ? `<div>${storageNote}</div>` : ''}
     ${u ? `<div>This site in total: <b>${fmtMB(u.used)}</b> of ${fmtMB(u.quota)} available <span title="The browser updates this figure with a delay after you clear something">(updates with a delay)</span></div>` : ''}`;
   $<HTMLButtonElement>('clearSongs').disabled = songs.length === 0;
   $<HTMLButtonElement>('clearModel').disabled = !model;
@@ -105,39 +105,56 @@ $('clearModel').onclick = async () => {
 
 // ---------------------------------------------------------------- keeping songs small
 
-/** Both stems as MP3 (src/codec/mp3.ts), encoding any that are still 16-bit. */
-async function packStems(stems: Record<Stem, StoredStem>, rate: number): Promise<Record<Stem, Mp3Stem>> {
-  const [vocals, instrumental] = await Promise.all(
-    STEMS.map((s) => { const x = stems[s]; return isMp3(x) ? x : encodeStem(x.channels, rate); }),
-  );
-  return { vocals, instrumental };
+/** Both stems as MP3 (src/codec/mp3.ts). Any still 16-bit are encoded, then
+ *  decoded again and checked against the original near the start, middle and
+ *  end. If either stem is off there by even one sample (out of step with the
+ *  melody, or with the other stem), this throws and nothing gets replaced. */
+async function packStems(stems: Record<Stem, StoredStem>, rate: number, title = ''): Promise<Record<Stem, Mp3Stem>> {
+  const out = {} as Record<Stem, Mp3Stem>;
+  for (const s of STEMS) {
+    const x = stems[s];
+    if (isMp3(x)) { out[s] = x; continue; }
+    const mp3 = await encodeStem(x.channels, rate);
+    const back = await decodeStem(mp3, rate);
+    const off = offsets(x.channels, back);
+    console.info(`MP3 check${title && ` “${title}”`} ${s}: samples off at start/middle/end`, off.map((o) => o ?? 'too quiet'));
+    if (back[0].length !== x.channels[0].length || off.some((o) => o !== null && o !== 0)) {
+      throw new Error(`the ${s} came back out of step (${off.map((o) => o ?? '–').join(' / ')} samples off)`);
+    }
+    out[s] = mp3;
+  }
+  return out;
 }
 
 // Songs from before MP3 storage keep 16-bit stems (about 60 MB a song):
 // compress them in the background when the app starts, one at a time.
-let compressing = '';
+let storageNote = '';
 async function compressOldSongs() {
   const old = songs.filter((s) => s.stemFormat !== 'mp3');
+  if (!old.length) return;
+  let before = 0, after = 0, done = 0;
+  const failed: string[] = [];
   for (const [k, s] of old.entries()) {
-    compressing = `Compressing older songs to save space… ${k + 1} of ${old.length}`;
+    storageNote = `Compressing older songs to save space… ${k + 1} of ${old.length}`;
     refreshStorage();
     try {
       const [vocals, instrumental] = await Promise.all(STEMS.map((st) => loadStoredStem(s.id, st)));
       if (!vocals || !instrumental) continue;
-      const packed = await packStems({ vocals, instrumental }, s.sampleRate);
-      // Make sure it plays back before the 16-bit audio goes.
-      const back = await decodeStem(packed.vocals, s.sampleRate);
-      if (back[0].length !== packed.vocals.length) throw new Error('it decoded to the wrong length');
+      const packed = await packStems({ vocals, instrumental }, s.sampleRate, s.title);
+      const was = stemBytes({ vocals, instrumental });
       // Whichever copy of the song is newest (the open one may have changed).
       const meta = current?.id === s.id ? current : s;
       for (const m of [meta, s]) Object.assign(m, { stemFormat: 'mp3', bytes: stemBytes(packed) });
-      await replaceStems(meta, packed);
+      if (await replaceStems(meta, packed)) { before += was; after += stemBytes(packed); done++; }
     } catch (e: any) {
       console.warn(`Could not compress “${s.title}”:`, e); // stays 16-bit; tried again next time
+      failed.push(`“${s.title}” (${e?.message || e})`);
     }
   }
-  if (!old.length) return;
-  compressing = '';
+  storageNote = [
+    done && `Compressed ${done} song${done > 1 ? 's' : ''} to MP3: ${fmtMB(before)} → ${fmtMB(after)}. Vocal and instrumental line up with the originals to the sample (checked at the start, middle and end).`,
+    failed.length && `Left as they were: ${failed.join(', ')}.`,
+  ].filter(Boolean).join(' ');
   refreshLibrary();
 }
 
@@ -302,7 +319,7 @@ async function importSongs(files: File[]) {
       if (songs.some((s) => s.id === meta.id) && !confirm(`“${meta.title}” is already in your library. Replace it with the imported copy (and its practice progress)?`)) continue;
       if (meta.stemFormat !== 'mp3') { // a file from before MP3
         setAdd(`Compressing “${meta.title}”…`);
-        stems = await packStems(stems, meta.sampleRate);
+        stems = await packStems(stems, meta.sampleRate, meta.title);
         meta.stemFormat = 'mp3';
         meta.bytes = stemBytes(stems);
       }
@@ -371,7 +388,7 @@ worker.onmessage = async (e) => {
       let stems: Record<Stem, StoredStem>;
       try {
         setAdd('Compressing…');
-        stems = await packStems({ vocals: { channels: raw.vocals }, instrumental: { channels: raw.instrumental } }, RATE);
+        stems = await packStems({ vocals: { channels: raw.vocals }, instrumental: { channels: raw.instrumental } }, RATE, meta.title);
         meta.stemFormat = 'mp3';
       } catch (err) {
         console.warn('Could not compress the stems; keeping them 16-bit for now:', err);

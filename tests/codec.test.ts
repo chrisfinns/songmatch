@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { align, findLag, pickSync, SYNC_LEN } from '../src/codec/mp3.ts';
+import { align, findLag, offsets, pickSync, SYNC_LEN } from '../src/codec/mp3.ts';
 
 // A few seconds of something song-like: quiet, then louder tones and noise.
 function stereo(n: number): Int16Array[] {
@@ -63,4 +63,21 @@ test('short audio still gets a sync slice', () => {
   const chs = stereo(3000);
   const { at, ref } = pickSync(chs);
   assert.ok(at >= 0 && at + ref.length <= 3000);
+});
+
+test('lined-up audio checks out at the start, middle and end; shifted or drifting audio doesn’t', () => {
+  const chs = stereo(44100 * 6);
+  const shifted = (k: number) => align(decoded(chs, 1105), 1105 - k, chs[0].length);
+  assert.deepEqual(offsets(chs, shifted(0)), [0, 0, 0]);
+  assert.deepEqual(offsets(chs, shifted(3)), [3, 3, 3]);
+  // Drift: the later half runs late.
+  const drift = chs.map((c) => Int16Array.from(c, (_, i) => (i < c.length / 2 ? c[i] : c[i - 40] ?? 0)));
+  const o = offsets(chs, drift);
+  assert.equal(o[0], 0);
+  assert.equal(o[2], 40);
+});
+
+test('silence can’t be checked', () => {
+  const chs = [new Int16Array(44100 * 2), new Int16Array(44100 * 2)];
+  assert.deepEqual(offsets(chs, chs), [null, null, null]);
 });
