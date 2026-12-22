@@ -331,13 +331,14 @@
         <span id="analysing" hidden>Analysing…</span>
         <span class="sep"></span>
         <label title="Hide the melody so you sing it from memory (H)"><input type="checkbox" id="hideMelody"> Hide melody</label>
+        <label title="Hide the waveforms, and the phrase edges while playing, so you find your own way in (C)"><input type="checkbox" id="hideCues"> Hide cues</label>
         <label title="Note boxes over the pitch line"><input type="checkbox" id="showNotes" checked> Notes</label>
         <label title="What the notes play: when you click one, and in Piano mode">Note sound <select id="pianoSound"><option value="grand">Grand</option><option value="electric">Electric</option></select></label>
         <span class="sep"></span>
         <span id="tempo" title="Tap the beat while playing (T) to line up the grid">♩ –</span>
         <button id="tempoHalf" title="Half the tempo">½×</button><button id="tempoDouble" title="Double the tempo">2×</button>
         <button id="tap" title="Tap on the beat while playing (T)">Tap</button>
-        <span class="keys mouse-only" title="Drag on the roll: new phrase (Alt: no snap) · Scroll: higher/lower notes · Click note names: fit · Space: play · ← →: 5 s · [ ]: phrase · H: hide melody · P: Piano · L: last take · O: loop · , .: speed · Double-click a fader: reset">?</span>
+        <span class="keys mouse-only" title="Drag on the roll: new phrase (Alt: no snap) · Scroll: higher/lower notes · Click note names: fit · Space: play · ← →: 5 s · [ ]: phrase · H: hide melody · C: hide cues · P: Piano · L: last take · O: loop · , .: speed · Double-click a fader: reset">?</span>
       </div>
       <div class="rollwrap"><canvas id="roll"></canvas>
         <div id="notebar" hidden>

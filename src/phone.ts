@@ -67,14 +67,15 @@ export function setupPhone(back: () => void): boolean {
   const top = el('div', 'ptop');
   top.append(backBtn, ttl, gear);
 
-  // Piano mode and Hide melody float on the roll as toggles.
+  // Piano mode, Hide melody and Hide cues float on the roll as toggles.
   const hide = $('hideMelody').closest('label')!;
-  hide.classList.add('chip');
+  const cues = $('hideCues').closest('label')!;
+  for (const c of [hide, cues]) c.classList.add('chip');
   const piano = $('pianoMode').closest('label')!;
   piano.classList.replace('toggle', 'chip');
   piano.querySelector('span')!.textContent = 'Piano';
   const chips = el('div', 'chips');
-  chips.append(piano, hide);
+  chips.append(piano, hide, cues);
   const rollWrap = roll.parentElement!; // .rollwrap, which also holds the note bar
   rollWrap.append(chips);
   const name = el('div', 'pname');

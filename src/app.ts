@@ -660,6 +660,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.key === 'Delete' || e.key === 'Backspace') && !practice.active) deletePhrase();
   if (e.key === 't' || e.key === 'T') tap();
   if (e.key === 'h' || e.key === 'H') { hideBox.checked = !hideBox.checked; hideBox.onchange!(new Event('change')); }
+  if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey && !e.altKey) { cuesBox.checked = !cuesBox.checked; cuesBox.onchange!(new Event('change')); }
   if ((e.key === 'p' || e.key === 'P') && !e.ctrlKey && !e.metaKey && !e.altKey) setPianoMode(!pianoMode);
   if (e.key === '[') stepPhrase(-1);
   if (e.key === ']') stepPhrase(1);
@@ -878,6 +879,13 @@ function setPianoMode(on: boolean) {
 const hideBox = $<HTMLInputElement>('hideMelody');
 hideBox.checked = hideMelody;
 hideBox.onchange = () => { hideMelody = hideBox.checked; localStorage.setItem('songmatch-hide', hideMelody ? '1' : '0'); if (hideMelody) closeNoteBar(); draw(); };
+// Hide cues (C): fewer visual hints of when the singing starts. The vocal's
+// waveforms go, and the phrase's in and out points while the song is moving (stopped,
+// they're back, so phrases can still be edited).
+let hideCues = localStorage.getItem('songmatch-hidecues') === '1';
+const cuesBox = $<HTMLInputElement>('hideCues');
+cuesBox.checked = hideCues;
+cuesBox.onchange = () => { hideCues = cuesBox.checked; localStorage.setItem('songmatch-hidecues', hideCues ? '1' : '0'); draw(); };
 const lane = $<HTMLCanvasElement>('lane');
 const phrases = () => current?.phrases ?? [];
 const selectedPhrase = () => phrases().find((p) => p.id === selected) ?? null;
@@ -1511,13 +1519,13 @@ function drawOverview(t: number) {
   const x0 = (rollStart(t) / dur) * w;
   g.fillStyle = 'rgba(255,255,255,0.05)';
   g.fillRect(x0, 0, (windowSec / dur) * w, h);
-  // Vocal waveform.
-  g.fillStyle = '#7cb7ff';
+  // Vocal waveform, or a plain track to scrub along when cues are hidden.
+  g.fillStyle = hideCues ? '#3a404a' : '#7cb7ff';
   const per = peaks.length / w;
   for (let x = 0; x < w; x++) {
     let m = 0;
     for (let k = Math.floor(x * per), e = Math.floor((x + 1) * per); k < e; k++) if (peaks[k] > m) m = peaks[k];
-    const bh = Math.max(1, m * (h - 8));
+    const bh = hideCues ? 2 : Math.max(1, m * (h - 8));
     g.fillRect(x, (h - bh) / 2, 1, bh);
   }
   // Playhead.
@@ -1641,7 +1649,8 @@ function drawRoll(t: number) {
   }
   // Selected phrase: shaded, with its in and out points.
   const ph = selectedPhrase();
-  if (ph && ph.t1 > t0 && ph.t0 < t0 + windowSec) {
+  const moving = playing || practice.active || hearing;
+  if (ph && !(hideCues && moving) && ph.t1 > t0 && ph.t0 < t0 + windowSec) {
     g.fillStyle = 'rgba(255,209,102,0.06)';
     g.fillRect(X(ph.t0), 0, (ph.t1 - ph.t0) * pxs, h);
     g.fillStyle = 'rgba(255,209,102,0.7)';
@@ -1674,7 +1683,7 @@ function drawRoll(t: number) {
   // Vocal loudness, faint, along the bottom.
   g.fillStyle = 'rgba(124,183,255,0.12)';
   const f0 = Math.floor(t0 / 0.01);
-  for (let k = f0; k < Math.min(peaks.length, f0 + windowSec * 100); k++) {
+  for (let k = f0; !hideCues && k < Math.min(peaks.length, f0 + windowSec * 100); k++) {
     const bh = peaks[k] * h * 0.5;
     g.fillRect(X(k * 0.01), h - bh, Math.max(1, pxs * 0.01), bh);
   }
@@ -1684,7 +1693,6 @@ function drawRoll(t: number) {
   // sounding lit up, and after a take coloured by how you sang each.
   const labels: [string, number, number, string][] = [];
   const noteCredit = !live.on && lastTake?.vs === 'notes' && ph && lastTake.phraseId === ph.id ? lastTake.noteCredit : undefined;
-  const moving = playing || practice.active || hearing;
   // The one picked for editing is solid.
   (notesShown() ? current!.notes : []).forEach((n, i) => {
     if (n.t1 < t0 || n.t0 > t0 + windowSec) return;
