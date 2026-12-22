@@ -270,7 +270,13 @@ youtube: {
       }
       window.open(downloadPage(id), '_blank', 'noopener');
       url.value = '';
-      if (!adding()) setAdd('Download page opened in a new tab. Download “MP3 – 320kbps”, then drag the file onto this page.');
+      if (adding()) return;
+      setAdd('Download “MP3 – 320kbps”, then drag the file onto this page. No new tab? ');
+      // noopener hides whether the browser blocked the tab, so always offer the link too.
+      const link = Object.assign(document.createElement('a'), {
+        href: downloadPage(id), target: '_blank', rel: 'noopener', textContent: 'Open the download page',
+      });
+      addStatus.append(link);
     };
   }
 }
