@@ -31,6 +31,8 @@ export type SongMeta = {
   /** Beat grid; null if none was found. `tapped` once you've aligned it by hand. */
   tempo?: (Tempo & { version: number; tapped?: boolean }) | null;
   phrases?: Phrase[];
+  /** Return point (song seconds): stopping playback goes back here. */
+  marker?: number;
 };
 export type Stem = 'vocals' | 'instrumental';
 export type StoredStem = Mp3Stem | { channels: Int16Array[] };

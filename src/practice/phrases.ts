@@ -1,4 +1,5 @@
-// Phrases: the sung lines you practise one at a time. Pure.
+// Phrases: the sung lines you practise one at a time. On screen they're called
+// regions. They may overlap. Pure.
 
 import type { Note } from '../melody/analyze.ts';
 import { snapBeat, type Tempo } from '../melody/tempo.ts';
@@ -66,6 +67,45 @@ export function detectPhrases(
     }
     return { id: `p${i}-${Math.round(g[0].t0 * 1000)}`, t0, t1, streak: 0, attempts: [] };
   });
+}
+
+export const MIN_PHRASE = 0.3; // s: shortest phrase you can make by hand
+
+/** In song order. */
+export const byTime = (a: Phrase, b: Phrase) => a.t0 - b.t0 || a.t1 - b.t1;
+
+/** Moves one end of phrase `id` to t, kept at least MIN_PHRASE long and inside the song. The others stay as they are. */
+export function movePhraseEdge(ps: Phrase[], id: string, edge: 't0' | 't1', t: number, duration = Infinity): Phrase[] {
+  return ps
+    .map((p) => {
+      if (p.id !== id) return p;
+      return edge === 't0'
+        ? { ...p, t0: Math.max(0, Math.min(p.t1 - MIN_PHRASE, t)) }
+        : { ...p, t1: Math.min(duration, Math.max(p.t0 + MIN_PHRASE, t)) };
+    })
+    .sort(byTime);
+}
+
+/**
+ * Where to draw each phrase (in song order) so overlapping ones can all be seen:
+ * its row, and how many rows its group of overlapping phrases takes. An overlap
+ * of up to `slack` seconds (detected phrases can share a beat) doesn't count.
+ */
+export function phraseRows(ps: Phrase[], slack = 0.75): { row: number; of: number }[] {
+  const out: { row: number; of: number }[] = [];
+  let ends: number[] = []; // where each row of the current group is taken up to
+  let from = 0;
+  const close = () => { for (let i = from; i < out.length; i++) out[i].of = ends.length; };
+  for (const p of ps) {
+    const t = p.t0 + Math.min(slack, (p.t1 - p.t0) / 2);
+    if (ends.every((e) => e <= t)) { close(); from = out.length; ends = []; }
+    let row = ends.findIndex((e) => e <= t);
+    if (row < 0) row = ends.length;
+    ends[row] = Math.max(ends[row] ?? 0, p.t1);
+    out.push({ row, of: 1 });
+  }
+  close();
+  return out;
 }
 
 /** Notes that belong to a phrase (start inside it). */

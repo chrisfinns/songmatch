@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gradeTake, collapse } from '../src/practice/grade.ts';
-import { detectPhrases, record, status, notesIn } from '../src/practice/phrases.ts';
+import { detectPhrases, MIN_PHRASE, movePhraseEdge, phraseRows, record, status, notesIn } from '../src/practice/phrases.ts';
 
 const N = (midi: number, t0: number, t1 = t0 + 0.3, glide = false) => ({ midi, t0, t1, ...(glide ? { glide } : {}) });
 const line = [N(65, 0), N(67, 0.4), N(65, 0.8), N(62, 1.2), N(60, 1.6)];
@@ -143,3 +143,33 @@ test('gradeLine: slides between notes are not graded, level parts and vibrato ar
   assert.equal(gradeLine(ramp, undefined, hop, 0, 40, ramp, hop, 0).skipped, 0);
 });
 const LEVELS_STRICT = { full: 0.25, zero: 0.6, slack: 0.06, maxShift: 0.15 };
+
+const P = (id: string, t0: number, t1: number) => ({ id, t0, t1, streak: 2, attempts: [] });
+
+test('moving a phrase end leaves the others alone, even where they overlap', () => {
+  const ps = [P('a', 0, 4), P('b', 4, 8)];
+  const out = movePhraseEdge(ps, 'a', 't1', 6);
+  assert.deepEqual(out, [P('a', 0, 6), P('b', 4, 8)]);
+  assert.deepEqual(ps[0], P('a', 0, 4)); // the list passed in is untouched
+});
+
+test('a phrase end stops short of the other end and at the ends of the song', () => {
+  const ps = [P('a', 2, 4)];
+  assert.equal(movePhraseEdge(ps, 'a', 't0', 9)[0].t0, 4 - MIN_PHRASE);
+  assert.equal(movePhraseEdge(ps, 'a', 't1', 0)[0].t1, 2 + MIN_PHRASE);
+  assert.equal(movePhraseEdge(ps, 'a', 't0', -3)[0].t0, 0);
+  assert.equal(movePhraseEdge(ps, 'a', 't1', 99, 10)[0].t1, 10);
+});
+
+test('phrases stay in song order when a start passes another', () => {
+  const out = movePhraseEdge([P('a', 0, 4), P('b', 4, 8)], 'a', 't0', 3);
+  assert.deepEqual(movePhraseEdge(out, 'b', 't0', 1).map((p) => p.id), ['b', 'a']);
+});
+
+test('overlapping phrases get rows of their own; a shared beat does not count', () => {
+  assert.deepEqual(phraseRows([P('a', 0, 4), P('b', 3.5, 8), P('c', 8, 12)]), [{ row: 0, of: 1 }, { row: 0, of: 1 }, { row: 0, of: 1 }]);
+  assert.deepEqual(
+    phraseRows([P('a', 0, 8), P('b', 2, 4), P('c', 5, 7), P('d', 10, 12)]),
+    [{ row: 0, of: 2 }, { row: 1, of: 2 }, { row: 1, of: 2 }, { row: 0, of: 1 }],
+  );
+});

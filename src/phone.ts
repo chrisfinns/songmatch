@@ -108,7 +108,7 @@ export function setupPhone(back: () => void): boolean {
   const speed = song.querySelector('.speed')!;
   const full = el('a', 'fullview', 'Full view');
   (full as HTMLAnchorElement).href = '?view=full';
-  const hint = el('div', 'hint', 'Swipe: move · Pinch: zoom · Hold and drag: new phrase · Tap a note: hear it, drag to fix it · Tap note names: fit · Piano: graded on the notes');
+  const hint = el('div', 'hint', 'Swipe: move · Pinch: zoom · Hold and drag: new region, or move a region\'s end · Tap a note: hear it, drag to fix it · Tap note names: fit · Piano: graded on the notes');
   sheet.append(head,
     section('Sound', mode, speed, song.querySelector('.mixer')!),
     section('Piano roll', song.querySelector('.rollbar')!),

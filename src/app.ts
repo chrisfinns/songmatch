@@ -9,7 +9,7 @@ import {
   foldDist, gradeLine, gradeNotes, LEVELS, NOTE_HIT, noteLine, SLIDE_DEFAULT, slideMask,
   type Level, type LineGrade, type NotesGrade, type Strictness,
 } from './practice/grade.ts';
-import { detectPhrases, MASTERED, notesIn, PASS, record, status as statusOf, type Phrase } from './practice/phrases.ts';
+import { byTime, detectPhrases, MASTERED, MIN_PHRASE, movePhraseEdge, notesIn, PASS, phraseRows, record, status as statusOf, type Phrase } from './practice/phrases.ts';
 import { Recorder } from './practice/recorder.ts';
 import { eventsBetween, runEnd, type Run } from './playback/notes.ts';
 import { Piano, type PianoSound } from './playback/piano.ts';
@@ -554,7 +554,7 @@ function play() {
   const when = actx.currentTime + player.lead();
   player.play(when, offset, current.duration - offset, { vocals: 1, instrumental: 1 }, {
     loop: loopRange ?? undefined,
-    onEnd: () => { if (playing) { offset = current!.duration; pause(); } },
+    onEnd: () => { if (playing) { offset = current!.duration; stop(); } },
   });
   if (pianoMode) playNotes({ when, from: offset, to: current.duration, rate: player.speed, loop: loopRange ?? undefined, level: 1 });
   startedAt = when;
@@ -571,6 +571,27 @@ function pause() {
   draw();
 }
 
+/** You stopped the song (or it ended): back to the return point, if one is set.
+ *  Not while looping: the loop has its own start. */
+function stop() {
+  pause();
+  if (current?.marker === undefined || looping) return;
+  offset = current.marker;
+  draw();
+}
+
+/** Sets the return point at the playhead; stopped right on it, clears it. */
+async function toggleMarker() {
+  if (!current || practice.active || hearing) return;
+  const t = now(), at = current.marker;
+  current.marker = !playing && at !== undefined && Math.abs(at - t) < 0.02 ? undefined : t;
+  showMarker();
+  draw();
+  await updateSong(current);
+}
+const showMarker = () => $('markerBtn').classList.toggle('on', current?.marker !== undefined);
+$('markerBtn').onclick = toggleMarker;
+
 function seek(t: number) {
   if (!current) return;
   offset = Math.max(0, Math.min(t, current.duration));
@@ -578,7 +599,7 @@ function seek(t: number) {
   else draw();
 }
 
-$('play').onclick = () => (playing ? pause() : play());
+$('play').onclick = () => (playing ? stop() : play());
 document.querySelectorAll<HTMLButtonElement>('#mode button').forEach((b) => {
   b.onclick = () => { mode = b.dataset.mode as Mode; applyMode(); };
 });
@@ -643,7 +664,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     (document.activeElement as HTMLElement | null)?.blur();
     if (!current) return;
-    if (practice.active) stopPractice(); else if (hearing) stopHearing(); else playing ? pause() : play();
+    if (practice.active) stopPractice(); else if (hearing) stopHearing(); else playing ? stop() : play();
     return;
   }
   if (!current || ['INPUT', 'SELECT'].includes((e.target as HTMLElement).tagName)) return;
@@ -667,6 +688,7 @@ document.addEventListener('keydown', (e) => {
     const i = SPEEDS.indexOf(player.speed) + (e.key === ',' ? 1 : -1);
     setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i))]);
   }
+  if (e.code === 'ArrowDown' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); if (!e.repeat) toggleMarker(); }
   if (e.code === 'ArrowLeft') seek(now() - 5);
   if (e.code === 'ArrowRight') seek(now() + 5);
 });
@@ -714,6 +736,7 @@ async function openSong(meta: SongMeta, stems?: Record<Stem, Int16Array[]>) {
   $<HTMLButtonElement>('hearBtn').disabled = true;
   $('presult').innerHTML = '';
   showTempo();
+  showMarker();
   showPhrase();
   applyMode();
   draw();
@@ -887,11 +910,14 @@ function drawLane() {
   const { g, w, h } = fit(lane);
   const dur = current!.duration;
   g.clearRect(0, 0, w, h);
-  for (const p of phrases()) {
+  const ps = phrases(), rows = phraseRows(ps);
+  for (const [i, p] of ps.entries()) {
     const x = (p.t0 / dur) * w, wd = Math.max(3, ((p.t1 - p.t0) / dur) * w - 2);
+    // Overlapping ones are stacked.
+    const { row, of } = rows[i], rh = (h - 8 + 2) / of;
     g.fillStyle = STATUS_COLOR[status(p)];
     g.beginPath();
-    g.roundRect(x, 4, wd, h - 8, 4);
+    g.roundRect(x, 4 + row * rh, wd, Math.max(2, rh - 2), Math.min(4, rh / 3));
     g.fill();
     if (p.id === selected) { g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke(); }
   }
@@ -901,7 +927,10 @@ lane.onclick = (e) => {
   if (!current) return;
   const r = lane.getBoundingClientRect();
   const t = ((e.clientX - r.left) / r.width) * current.duration;
-  const hit = phrases().find((p) => t >= p.t0 && t <= p.t1)
+  // Of the ones there, the one in the row you clicked.
+  const y = (e.clientY - r.top - 4) / (r.height - 8), rows = phraseRows(phrases());
+  const off = (p: Phrase) => { const { row, of } = rows[phrases().indexOf(p)]; return Math.abs(y - (row + 0.5) / of); };
+  const hit = phrases().filter((p) => t >= p.t0 && t <= p.t1).sort((a, b) => off(a) - off(b))[0]
     ?? phrases().reduce<Phrase | null>((best, p) => (!best || Math.abs((p.t0 + p.t1) / 2 - t) < Math.abs((best.t0 + best.t1) / 2 - t) ? p : best), null);
   if (hit) selectPhrase(hit.id);
 };
@@ -953,14 +982,14 @@ function showPhrase() {
     if (r && (!loopRange || r.a !== loopRange.a || r.b !== loopRange.b)) { offset = r.a; play(); }
   }
   if (!p) {
-    $('phraseName').textContent = ps.length ? 'No phrase selected' : `${TOUCH ? 'Hold and drag' : 'Drag'} on the roll to make a phrase`;
+    $('phraseName').textContent = ps.length ? 'No region selected' : `${TOUCH ? 'Hold and drag' : 'Drag'} on the roll to make a region`;
     $('phraseName').title = $('phraseInfo').textContent = '';
     return;
   }
   const n = notesIn(current!.notes, p).length;
   const st = status(p);
   const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
-  $('phraseName').textContent = `Phrase ${ps.indexOf(p) + 1} of ${ps.length}`;
+  $('phraseName').textContent = `Region ${ps.indexOf(p) + 1} of ${ps.length}`;
   $('phraseName').title = `${fmt(p.t0)}–${fmt(p.t1)} · ${n} notes`;
   // Progress only: a dot per pass in a row towards mastering it.
   const streak = Math.min(p.streak, grading.mastered);
@@ -970,7 +999,7 @@ function showPhrase() {
 
 async function savePhrase(p: Phrase) {
   if (!current) return;
-  current.phrases = phrases().map((q) => (q.id === p.id ? p : q));
+  current.phrases = phrases().map((q) => (q.id === p.id ? p : q)).sort(byTime);
   await updateSong(current);
   showPhrase();
   draw();
@@ -989,7 +1018,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-adj]').forEach((b) => {
 
 $('redetect').onclick = async () => {
   if (!current) return;
-  if (phrases().some((p) => p.attempts.length) && !confirm('Re-detect phrases? Scores and phrase edits are lost.')) return;
+  if (phrases().some((p) => p.attempts.length) && !confirm('Re-detect regions? Scores and region edits are lost.')) return;
   current.phrases = detectPhrases(current.notes, current.tempo ?? null);
   selected = current.phrases[0]?.id ?? null;
   await updateSong(current);
@@ -1520,9 +1549,21 @@ function drawOverview(t: number) {
     const bh = Math.max(1, m * (h - 8));
     g.fillRect(x, (h - bh) / 2, 1, bh);
   }
+  if (current!.marker !== undefined) drawMarker(g, (current!.marker / dur) * w, h);
   // Playhead.
   g.fillStyle = '#fff';
   g.fillRect((t / dur) * w - 1, 0, 2, h);
+}
+
+/** The return point: a line with a ▼ on top, which shows beside the playhead when that's on it. */
+function drawMarker(g: CanvasRenderingContext2D, x: number, h: number) {
+  g.fillStyle = '#4dd0e1';
+  g.fillRect(x - 1, 0, 2, h);
+  g.beginPath();
+  g.moveTo(x - 7, 0);
+  g.lineTo(x + 7, 0);
+  g.lineTo(x, 10);
+  g.fill();
 }
 
 // Display copy of the melody line: median then mean over 50 ms, within
@@ -1644,12 +1685,19 @@ function drawRoll(t: number) {
   if (ph && ph.t1 > t0 && ph.t0 < t0 + windowSec) {
     g.fillStyle = 'rgba(255,209,102,0.06)';
     g.fillRect(X(ph.t0), 0, (ph.t1 - ph.t0) * pxs, h);
-    g.fillStyle = 'rgba(255,209,102,0.7)';
-    g.fillRect(X(ph.t0) - 1, 0, 2, h);
-    g.fillRect(X(ph.t1) - 1, 0, 2, h);
+    // Its ends can be dragged: a grip on each, bright under the mouse or while it's dragged.
+    const held = rollDrag?.region ? rollDrag.region.edge : hoverEdge;
+    for (const edge of ['t0', 't1'] as const) {
+      const x = X(ph[edge]);
+      g.fillStyle = held === edge ? '#ffe7ad' : 'rgba(255,209,102,0.7)';
+      g.fillRect(x - 1, 0, 2, h);
+      g.beginPath();
+      g.roundRect(x - 3, h / 2 - 14, 6, 28, 3);
+      g.fill();
+    }
   }
   // Dragging out a new phrase.
-  if (rollDrag?.moved) {
+  if (rollDrag?.moved && !rollDrag.region) {
     const a = Math.min(rollDrag.a, rollDrag.b), b = Math.max(rollDrag.a, rollDrag.b);
     g.fillStyle = 'rgba(120,170,255,0.16)';
     g.fillRect(X(a), 0, (b - a) * pxs, h);
@@ -1791,6 +1839,8 @@ function drawRoll(t: number) {
     g.fillText(text, x, y);
   }
 
+  const mk = current!.marker;
+  if (mk !== undefined && mk >= t0 && mk <= t0 + windowSec) drawMarker(g, X(mk), h);
   // Gutter edge and playhead.
   g.fillStyle = '#2a2f37';
   g.fillRect(GUTTER - 1, 0, 1, h);
@@ -1850,13 +1900,21 @@ overview.addEventListener('pointercancel', () => {
 // The piano roll. Click or tap to jump; click or tap a note to hear it (see
 // "Editing notes" below for dragging and splitting them).
 //   Mouse / pen: drag across it to make a phrase (snapped to beats; Alt: no snap).
+//   Grab an end of the selected phrase to move that end instead (touch: hold it first).
 //   Touch: swipe sideways to move through the song (flick to coast); press and
 //   hold, then drag, to make a phrase; pinch to zoom. Either way a phrase drag
 //   near the left or right edge scrolls the roll. Up-and-down swipes are
 //   left to the page (touch-action: pan-y), so it still scrolls.
 const SLOP = 8; // px a touch may wander before it counts as a move
 const HOLD_MS = 380; // press this long without moving to start a phrase
-let rollDrag: { a: number; b: number; x0: number; moved: boolean; viewStart: number } | null = null;
+type PhraseEdge = 't0' | 't1';
+/** An end of phrase `id` being moved; `off`: how far it is from the pointer (s), so it doesn't jump to it. */
+type RegionDrag = { id: string; edge: PhraseEdge; off: number; from: number; resume: boolean };
+/** A drag from a to b: a new phrase, or with `region` one end of an existing one. */
+let rollDrag: {
+  a: number; b: number; x0: number; moved: boolean; viewStart: number; free?: boolean; region?: RegionDrag;
+} | null = null;
+let hoverEdge: PhraseEdge | null = null; // of the selected phrase, under the mouse
 let skipClickUntil = 0;
 const secPerPx = () => windowSec / Math.max(1, roll.clientWidth - GUTTER);
 const clampTime = (t: number) => Math.max(0, Math.min(current?.duration ?? 0, t));
@@ -1864,6 +1922,63 @@ const rollTime = (clientX: number, viewStart: number) => {
   const r = roll.getBoundingClientRect();
   return viewStart + (Math.max(GUTTER, Math.min(r.width, clientX - r.left)) - GUTTER) * secPerPx();
 };
+
+/** The end of the selected phrase (the one drawn) at clientX, or null. */
+function edgeHit(clientX: number, touch: boolean): { edge: PhraseEdge; px: number } | null {
+  const p = selectedPhrase();
+  const x = clientX - roll.getBoundingClientRect().left;
+  if (!p || x < GUTTER) return null;
+  const start = rollStart(now());
+  let best: { edge: PhraseEdge; px: number } | null = null;
+  for (const edge of ['t0', 't1'] as const) {
+    if (p[edge] < start) continue; // off screen
+    const px = Math.abs(x - GUTTER - (p[edge] - start) / secPerPx());
+    if (px <= (touch ? 18 : 7) && (!best || px < best.px)) best = { edge, px };
+  }
+  return best;
+}
+
+/** What a mouse press would grab: an end of the selected phrase, or a note. Where they
+ *  meet, the line itself is the phrase's, unless the note is the picked one. */
+function rollHit(e: MouseEvent): { edge: PhraseEdge | null; note: ReturnType<typeof noteHit> } {
+  const edge = edgeHit(e.clientX, false), note = noteHit(e, false);
+  return edge && (!note || (edge.px <= 3 && note.i !== selNote)) ? { edge: edge.edge, note: null } : { edge: null, note };
+}
+
+const regionDrag = (edge: PhraseEdge, t: number): RegionDrag => {
+  const p = selectedPhrase()!;
+  return { id: p.id, edge, off: p[edge] - t, from: p[edge], resume: false };
+};
+
+/** The pointer (or the roll under it) moved: the drag's end follows. */
+function dragTo(clientX: number) {
+  const d = rollDrag!;
+  d.b = clampTime(rollTime(clientX, d.viewStart));
+  if (!d.region || !current) return;
+  const { id, edge, off, from } = d.region;
+  let t = d.b + off;
+  // Snaps to beats once it's away from where it was.
+  if (Math.abs(d.b - d.a) < 2 * secPerPx()) t = from;
+  else if (!d.free && current.tempo) t = snapBeat(current.tempo, t, 'round');
+  current.phrases = movePhraseEdge(phrases(), id, edge, t, current.duration);
+}
+
+/** Ends a drag that moved: makes the phrase, or keeps the moved end. Cancelled: as it was. */
+async function endRollDrag(d: NonNullable<typeof rollDrag>, cancelled: boolean, snap: boolean) {
+  if (!d.region) {
+    if (cancelled) draw();
+    else await makePhrase(Math.min(d.a, d.b), Math.max(d.a, d.b), snap);
+    return;
+  }
+  if (!current) return;
+  const { id, edge, from, resume } = d.region;
+  if (cancelled) current.phrases = movePhraseEdge(phrases(), id, edge, from, current.duration);
+  const saved = updateSong(current);
+  showPhrase();
+  if (resume && !playing) play();
+  else draw();
+  await saved;
+}
 
 // Dragging out a phrase near either end of the roll scrolls it that way, faster the
 // closer to the edge (or past it, with a mouse), so a phrase can be longer than the
@@ -1893,7 +2008,7 @@ function edgeStep(t: number) {
   const start = Math.max(0, rollStart(now()) + d * Math.abs(d) * windowSec * dt);
   if (start > 0 || rollStart(now()) > 0) offset = clampTime(start + windowSec * LEAD); // at the very start, leave the playhead be
   rollDrag!.viewStart = rollStart(now());
-  rollDrag!.b = clampTime(rollTime(edgeX, rollDrag!.viewStart));
+  dragTo(edgeX);
   draw();
   edgeRaf = requestAnimationFrame(edgeStep);
 }
@@ -1903,27 +2018,28 @@ roll.addEventListener('pointerdown', (e) => {
   stopCoast();
   const touch = e.pointerType === 'touch';
   // Mouse: any note can be dragged. Touch: only the picked one, so swipes still scrub.
-  const hit = touch || e.button === 0 ? noteHit(e, touch) : null;
+  const grab = !touch && e.button === 0 ? rollHit(e) : null;
+  const hit = touch ? noteHit(e, true) : grab?.note;
   if (hit && (!touch || (hit.i === selNote && !touches.size))) return startNoteDrag(e, hit);
   if (touch) return touchDown(e);
   if (e.button !== 0 || e.clientX - roll.getBoundingClientRect().left < GUTTER) return;
   const viewStart = rollStart(now());
   const t = clampTime(rollTime(e.clientX, viewStart));
-  rollDrag = { a: t, b: t, x0: e.clientX, moved: false, viewStart };
+  rollDrag = { a: t, b: t, x0: e.clientX, moved: false, viewStart, region: grab?.edge ? regionDrag(grab.edge, t) : undefined };
   roll.setPointerCapture(e.pointerId);
 });
 roll.addEventListener('pointermove', (e) => {
   if (noteDrag) { if (e.pointerId === noteDrag.id) moveNoteDrag(e); return; }
   if (e.pointerType === 'touch') return touchMove(e);
   if (!rollDrag) return hoverCursor(e);
-  if (!rollDrag.moved && Math.abs(e.clientX - rollDrag.x0) > 6) {
+  if (!rollDrag.moved && Math.abs(e.clientX - rollDrag.x0) > (rollDrag.region ? 3 : 6)) {
     rollDrag.moved = true;
-    if (playing) { pause(); }
+    if (playing) { pause(); if (rollDrag.region) rollDrag.region.resume = true; }
     if (practice.active) stopPractice();
     stopHearing();
     rollDrag.viewStart = rollStart(now());
   }
-  if (rollDrag.moved) { rollDrag.b = clampTime(rollTime(e.clientX, rollDrag.viewStart)); edgeScroll(e.clientX); draw(); }
+  if (rollDrag.moved) { rollDrag.free = e.altKey; dragTo(e.clientX); edgeScroll(e.clientX); draw(); }
 });
 roll.addEventListener('pointerup', (e) => {
   if (noteDrag) { if (e.pointerId === noteDrag.id) endNoteDrag(false); return; }
@@ -1932,13 +2048,15 @@ roll.addEventListener('pointerup', (e) => {
   rollDrag = null;
   if (!d || !d.moved) return;
   skipClickUntil = performance.now() + 400;
-  makePhrase(Math.min(d.a, d.b), Math.max(d.a, d.b), !e.altKey);
+  endRollDrag(d, false, !e.altKey);
 });
 roll.addEventListener('pointercancel', (e) => {
   if (noteDrag) { if (e.pointerId === noteDrag.id) endNoteDrag(true); return; }
   if (e.pointerType === 'touch') return touchUp(e, true);
+  const d = rollDrag;
   rollDrag = null;
-  draw();
+  if (d?.moved) endRollDrag(d, true, false);
+  else draw();
 });
 roll.onclick = (e) => {
   if (performance.now() < skipClickUntil) return;
@@ -1977,7 +2095,7 @@ function touchDown(e: PointerEvent) {
   clearTimeout(holdTimer);
   if (touches.size === 2) {
     // Second finger: pinch to zoom. Whatever the first finger started is dropped.
-    if (touchMode === 'phrase') rollDrag = null;
+    if (touchMode === 'phrase' && rollDrag) { const d = rollDrag; rollDrag = null; endRollDrag(d, true, false); }
     touchMode = 'pinch';
     pinchDist = spread();
     draw();
@@ -1994,7 +2112,9 @@ function touchDown(e: PointerEvent) {
     stopHearing();
     const viewStart = rollStart(now());
     const t = clampTime(rollTime(swipe.x0, viewStart));
-    rollDrag = { a: t, b: t, x0: swipe.x0, moved: true, viewStart };
+    // Held on an end of the selected phrase: move that end.
+    const grip = edgeHit(swipe.x0, true);
+    rollDrag = { a: t, b: t, x0: swipe.x0, moved: true, viewStart, region: grip ? regionDrag(grip.edge, t) : undefined };
     navigator.vibrate?.(12);
     draw();
   }, HOLD_MS);
@@ -2043,7 +2163,7 @@ function touchMove(e: PointerEvent) {
     swipe.lastT = t;
     draw();
   } else if (touchMode === 'phrase' && rollDrag) {
-    rollDrag.b = clampTime(rollTime(e.clientX, rollDrag.viewStart));
+    dragTo(e.clientX);
     edgeScroll(e.clientX);
     draw();
   }
@@ -2064,7 +2184,7 @@ function touchUp(e: PointerEvent, cancelled: boolean) {
     const d = rollDrag;
     rollDrag = null;
     skipClickUntil = performance.now() + 400;
-    if (d && !cancelled) makePhrase(Math.min(d.a, d.b), Math.max(d.a, d.b), true);
+    if (d) endRollDrag(d, cancelled, true);
     else draw();
     return;
   }
@@ -2147,14 +2267,15 @@ function noteHit(e: MouseEvent, touch: boolean): { i: number; part: NotePart; t:
   return { i, part: t < n.t0 + edge ? 't0' : t > n.t1 - edge ? 't1' : 'body', t };
 }
 
-/** Mouse over the roll: a hand over a note's middle, a resize arrow over its ends, and its handles drawn. */
+/** Mouse over the roll: a hand over a note's middle, a resize arrow over its ends or the selected phrase's, and the handles drawn. */
 function hoverCursor(e: PointerEvent) {
-  const hit = e.pointerType === 'mouse' ? noteHit(e, false) : null;
-  roll.style.cursor = !hit ? '' : hit.part === 'body' ? 'grab' : 'ew-resize';
-  const h = hit && { i: hit.i, part: hit.part };
-  if (h?.i !== hoverNote?.i || h?.part !== hoverNote?.part) { hoverNote = h; draw(); }
+  const over = e.pointerType === 'mouse' ? rollHit(e) : null;
+  const hit = over?.note, edge = over?.edge ?? null;
+  roll.style.cursor = edge ? 'ew-resize' : !hit ? '' : hit.part === 'body' ? 'grab' : 'ew-resize';
+  const h = hit ? { i: hit.i, part: hit.part } : null;
+  if (h?.i !== hoverNote?.i || h?.part !== hoverNote?.part || edge !== hoverEdge) { hoverNote = h; hoverEdge = edge; draw(); }
 }
-roll.addEventListener('pointerleave', () => { if (hoverNote && !noteDrag) { hoverNote = null; draw(); } });
+roll.addEventListener('pointerleave', () => { if ((hoverNote || hoverEdge) && !noteDrag) { hoverNote = hoverEdge = null; draw(); } });
 
 /** Plays a note on the piano, the key held for the note's length: at least 3 s so it rings out, at most 6 s. */
 function playNote(n: Note) {
@@ -2332,16 +2453,9 @@ async function makePhrase(a: number, b: number, snap: boolean) {
   if (!current) return;
   const tempo = current.tempo;
   if (snap && tempo) { a = snapBeat(tempo, a, 'round'); b = snapBeat(tempo, b, 'round'); }
-  if (b - a < 0.3) return;
+  if (b - a < MIN_PHRASE) return draw();
   const fresh: Phrase = { id: `u${Date.now()}`, t0: a, t1: b, streak: 0, attempts: [] };
-  // Phrases it overlaps give way: trimmed, or dropped if little is left.
-  const kept: Phrase[] = [];
-  for (const q of phrases()) {
-    if (q.t1 <= a || q.t0 >= b) { kept.push(q); continue; }
-    const t = q.t0 < a ? { ...q, t1: a } : { ...q, t0: b };
-    if (t.t1 - t.t0 >= 0.5 && !(q.t0 >= a && q.t1 <= b)) kept.push(t);
-  }
-  current.phrases = [...kept, fresh].sort((x, y) => x.t0 - y.t0);
+  current.phrases = [...phrases(), fresh].sort(byTime); // others it overlaps stay as they are
   await updateSong(current);
   selectPhrase(fresh.id);
   offset = Math.max(0, a - 0.3);

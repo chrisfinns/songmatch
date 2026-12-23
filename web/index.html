@@ -108,7 +108,7 @@
   .speed { color:var(--dim); font-size:13px; display:flex; align-items:center; gap:6px; }
   .speed select { font:inherit; background:#252a31; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
   #speedNote { color:var(--accent); }
-  #loopBtn.on { background:#2d4a39; border-color:#5fd38d; color:#c9f5d9; }
+  #loopBtn.on, .rollbar #markerBtn.on { background:#2d4a39; border-color:#5fd38d; color:#c9f5d9; }
   /* An on/off switch that looks like a button (its checkbox is there for keyboard and screen readers). */
   .toggle { position:relative; display:inline-flex; align-items:center; gap:6px; padding:7px 14px; border-radius:8px; border:1px solid var(--line); background:#252a31; color:var(--text); cursor:pointer; white-space:nowrap; -webkit-user-select:none; user-select:none; }
   .toggle input { position:absolute; opacity:0; width:1px; height:1px; margin:0; }
@@ -337,7 +337,8 @@
         <span id="tempo" title="Tap the beat while playing (T) to line up the grid">♩ –</span>
         <button id="tempoHalf" title="Half the tempo">½×</button><button id="tempoDouble" title="Double the tempo">2×</button>
         <button id="tap" title="Tap on the beat while playing (T)">Tap</button>
-        <span class="keys mouse-only" title="Drag on the roll: new phrase (Alt: no snap) · Scroll: higher/lower notes · Click note names: fit · Space: play · ← →: 5 s · [ ]: phrase · H: hide melody · P: Piano · L: last take · O: loop · , .: speed · Double-click a fader: reset">?</span>
+        <button id="markerBtn" title="Set the return point at the playhead (↓): stopping goes back there. Press again there to clear it.">▼ Return</button>
+        <span class="keys mouse-only" title="Drag on the roll: new region (Alt: no snap) · Drag a region's end: move it · ↓: set the return point · Scroll: higher/lower notes · Click note names: fit · Space: play · ← →: 5 s · [ ]: region · H: hide melody · P: Piano · L: last take · O: loop · , .: speed · Double-click a fader: reset">?</span>
       </div>
       <div class="rollwrap"><canvas id="roll"></canvas>
         <div id="notebar" hidden>
@@ -351,12 +352,12 @@
       </div>
       <div class="card" id="practice">
         <div class="prow">
-          <button id="prevPhrase" title="Previous phrase ([)">◀</button>
-          <b id="phraseName">No phrase selected</b>
-          <button id="nextPhrase" title="Next phrase (])">▶</button>
+          <button id="prevPhrase" title="Previous region ([)">◀</button>
+          <b id="phraseName">No region selected</b>
+          <button id="nextPhrase" title="Next region (])">▶</button>
           <span id="phraseInfo"></span>
           <span class="grow"></span>
-          <button id="loopBtn" disabled title="Loop the phrase (O)">⟳ Loop</button>
+          <button id="loopBtn" disabled title="Loop the region (O)">⟳ Loop</button>
           <button id="hearBtn" disabled title="Play your last take back (L)">▶ Take</button>
           <button class="primary" id="practiceBtn" disabled>Practice</button>
           <button id="practiceSettings" title="Practice settings">⚙</button>
@@ -376,8 +377,8 @@
           </select></label>
           <button id="gradingBtn" title="Fine-tune how strict grading is">⚙ Grading settings</button>
           <label><input type="checkbox" id="autoNext"> Auto-advance</label>
-          <button id="delPhrase" disabled title="Delete this phrase (Delete)">Delete phrase</button>
-          <button id="redetect" title="Find the phrases again from the melody">Re-detect phrases</button>
+          <button id="delPhrase" disabled title="Delete this region (Delete)">Delete region</button>
+          <button id="redetect" title="Find the regions again from the melody">Re-detect regions</button>
         </div>
         <div class="grading" id="gradingPanel" hidden>
           <label title="Off by this much or less: full credit">In tune within <input type="range" id="g-full" min="5" max="60" step="1"><output id="g-full-out"></output></label>
@@ -386,7 +387,7 @@
           <label title="How late or early the whole take may be and still be lined up">Take offset <input type="range" id="g-shift" min="0" max="500" step="10"><output id="g-shift-out"></output></label>
           <label title="Faster pitch moves count as slides: not graded. Far right: off. Not used in Piano mode.">Skip slides over <input type="range" id="g-slide" min="5" max="41" step="1"><output id="g-slide-out"></output></label>
           <label title="Score needed for a take to count as a pass">Pass mark <input type="range" id="g-pass" min="50" max="100" step="1"><output id="g-pass-out"></output></label>
-          <label title="Passes in a row before a phrase is mastered">To master <input type="range" id="g-master" min="1" max="10" step="1"><output id="g-master-out"></output></label>
+          <label title="Passes in a row before a region is mastered">To master <input type="range" id="g-master" min="1" max="10" step="1"><output id="g-master-out"></output></label>
           <button id="gradingReset" title="Back to defaults">Reset</button>
         </div>
         <div class="prow small">
@@ -403,7 +404,7 @@
         <div class="meter" id="meterWrap" hidden><div id="meter"></div></div>
         <div id="presult"></div>
       </div>
-      <div class="hint touch-only">Swipe the roll: move · Pinch: zoom · Hold and drag: new phrase</div>
+      <div class="hint touch-only">Swipe the roll: move · Pinch: zoom · Hold and drag: new region, or move a region's end</div>
     </section>
   </main>
 </div>
