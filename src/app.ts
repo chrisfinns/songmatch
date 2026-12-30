@@ -2522,6 +2522,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '=' || e.key === '+') zoom(-1);
   if (e.key === '-') zoom(1);
 });
+new ResizeObserver(() => draw()).observe(roll); // the window, or the practice settings opening under it
 addEventListener('resize', () => draw());
 
 showPianoMode();

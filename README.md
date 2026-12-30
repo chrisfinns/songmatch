@@ -112,6 +112,7 @@ data in the browser to get it back: that deletes the songs.
 
 The screen keeps text to a glance: the practice settings (pre-roll, count-in, guide,
 grading, take playback) fold away behind ⚙ in the practice card, the score shows once,
+beside the region's name in a card that stays in view (the roll takes the height that's left),
 and keyboard shortcuts are in the **?** tooltip at the end of the bar above the roll.
 
 - **Regions** (`phrases` in the code) are found from the rests in the vocal and snapped to the beat. Drag either end of the selected one on the roll to move it (snaps to beats; hold Alt for no snap; on a touch screen, hold the end first), nudge in/out by a beat, or re-detect them. Below, a "phrase" is a region.

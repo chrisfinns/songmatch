@@ -5,16 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SongMatch</title>
 <style>
-  :root { color-scheme: dark; --bg:#111316; --card:#1a1d22; --line:#2a2f37; --text:#e8eaed; --dim:#9aa3ad; --accent:#5fd38d; --vocal:#7cb7ff; --bad:#ff6b6b; }
+  :root { color-scheme: dark; --bg:#111316; --card:#1a1d22; --line:#2a2f37; --text:#e8eaed; --dim:#9aa3ad; --accent:#5fd38d; --vocal:#7cb7ff; --bad:#ff6b6b; --head:55px; }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   html { -webkit-text-size-adjust: 100%; }
   body { overflow-x: hidden; }
   body { margin:0; font:14px/1.45 system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
-  header { display:flex; align-items:baseline; gap:14px; padding:14px 20px; border-bottom:1px solid var(--line); }
+  header { display:flex; align-items:baseline; gap:14px; height:var(--head); padding:14px 20px; border-bottom:1px solid var(--line); }
   header h1 { font-size:18px; margin:0; }
   header a { color:var(--dim); font-size:13px; margin-left:auto; }
-  .layout { display:grid; grid-template-columns: 290px 1fr; min-height: calc(100% - 52px); }
+  .layout { display:grid; grid-template-columns: 290px 1fr; min-height: calc(100% - var(--head)); }
   aside { border-right:1px solid var(--line); padding:16px; display:flex; flex-direction:column; gap:14px; }
   main { padding:18px 22px; min-width:0; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
@@ -66,7 +66,7 @@
   .seg button.on { background:#2b313a; color:var(--text); }
   canvas { display:block; width:100%; border-radius:8px; background:#15181c; border:1px solid var(--line); -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent; }
   #overview { height:64px; cursor:pointer; margin-bottom:10px; touch-action:pan-y; } /* drag sideways to scrub */
-  #roll { height:clamp(320px, 58vh, 620px); cursor:pointer; touch-action:pan-y; } /* sideways gestures are ours: scrub, phrase, pinch */
+  #roll { position:absolute; inset:0; height:100%; cursor:pointer; touch-action:pan-y; } /* sideways gestures are ours: scrub, phrase, pinch */
   .rollbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 0 8px; color:var(--dim); font-size:13px; }
   .rollbar label { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
   .rollbar button { padding:3px 11px; font-size:15px; line-height:1.2; }
@@ -78,23 +78,31 @@
   .touch-only { display:none; }
   #lane { height:26px; cursor:pointer; margin:-4px 0 10px; touch-action:manipulation; }
   .rollbar #tempo { color:var(--text); font-variant-numeric:tabular-nums; }
-  #practice { margin-top:12px; }
+  /* Full view: the song fits the window. The roll takes the height that's left, and
+     the practice card stays pinned to the bottom when the window is too short for
+     both, so Practice, the prompts and the score never need scrolling to. */
+  html:not(.phone) #song:not([hidden]) { display:flex; flex-direction:column; min-height:calc(100dvh - var(--head) - 36px); }
+  html:not(.phone) .rollwrap { flex:1 0 220px; max-height:620px; }
+  html:not(.phone) #practice { position:sticky; bottom:0; z-index:2; margin-top:12px; }
   .prow { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
   .prow.small { margin-top:10px; color:var(--dim); font-size:13px; }
   .prow.small button { padding:2px 9px; }
   .prow.small select { font:inherit; background:#252a31; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:2px 4px; }
-  .prow .grow { flex:1; }
+  .pbtns { display:flex; gap:8px; margin-left:auto; }
   #phraseInfo { color:var(--dim); font-size:13px; }
-  #pstatus { margin-top:12px; font-size:15px; min-height:1.5em; }
+  .feedback { flex:1 1 200px; min-width:0; display:flex; align-items:center; gap:4px 12px; }
+  #pstatus { font-size:15px; }
   #pstatus.sing { color:#ffd166; font-weight:600; }
-  .meter { height:6px; background:#252a31; border-radius:3px; overflow:hidden; margin-top:6px; max-width:320px; }
+  .meter { height:6px; background:#252a31; border-radius:3px; overflow:hidden; flex:0 1 160px; min-width:40px; }
+  .meter[hidden] { display:none; }
   #meter { height:100%; width:0; background:var(--accent); transition:width 60ms linear; }
-  #presult { margin-top:10px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-  #presult .score { font-size:26px; font-weight:700; margin-right:8px; }
+  #presult { display:flex; gap:10px; align-items:center; }
+  #presult:empty { display:none; }
+  #presult .score { font-size:28px; line-height:36px; font-weight:700; font-variant-numeric:tabular-nums; }
   #presult .pass { color:var(--accent); } #presult .fail { color:var(--bad); }
   #presult .chip { padding:2px 8px; border-radius:6px; font-size:12px; font-weight:600; }
   #presult .chip.hit { background:#1f3a29; color:#9be7b5; } #presult .chip.miss { background:#3a1f22; color:#ff9a9a; }
-  #presult .note { color:var(--dim); font-size:13px; width:100%; }
+  #presult .note { color:var(--dim); font-size:13px; }
   .grading { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap:8px 22px; margin-top:10px; padding:10px 12px; background:#1b1f25; border:1px solid var(--line); border-radius:8px; color:var(--dim); font-size:13px; }
   .grading[hidden] { display:none; }
   .grading label { display:flex; align-items:center; gap:8px; }
@@ -120,19 +128,18 @@
   .mixer label { display:flex; align-items:center; gap:8px; }
   .mixer input { width:130px; accent-color:var(--accent); }
   .mixer output { min-width:38px; font-variant-numeric:tabular-nums; color:var(--text); }
-  .updatebar { position:fixed; bottom:16px; right:16px; background:#1f2a22; border:1px solid var(--accent); color:var(--text); padding:10px 14px; border-radius:10px; display:flex; gap:12px; align-items:center; box-shadow:0 6px 24px rgba(0,0,0,.4); }
+  .updatebar { position:fixed; bottom:16px; left:16px; background:#1f2a22; border:1px solid var(--accent); color:var(--text); padding:10px 14px; border-radius:10px; display:flex; gap:12px; align-items:center; box-shadow:0 6px 24px rgba(0,0,0,.4); }
   .updatebar button { padding:4px 12px; }
   @media (max-width: 760px) {
     .layout { grid-template-columns: 1fr; }
     aside { border-right:none; border-bottom:1px solid var(--line); padding:12px; }
-    header { padding:12px; }
+    header { padding:14px 12px; }
     main { padding:12px 10px calc(12px + env(safe-area-inset-bottom)); }
     .songhead { gap:8px 10px; }
     .songhead h2 { flex-basis:100%; font-size:18px; }
     .mixer { display:grid; grid-template-columns:auto 1fr auto; gap:6px 10px; }
     .mixer label { display:contents; }
     .mixer input { width:auto; min-width:0; }
-    #roll { height:clamp(280px, 52vh, 520px); }
     #practice { padding:12px 10px; }
   }
   /* Touch screens: bigger targets, no double-tap zoom on controls, and 16px
@@ -151,7 +158,7 @@
   /* ---------- Phone view (src/phone.ts): an app, not a web page ---------- */
   html.phone { touch-action:manipulation; overscroll-behavior:none; -webkit-tap-highlight-color:transparent; }
   html.phone body { overscroll-behavior:none; -webkit-user-select:none; user-select:none; }
-  html.phone header { padding:calc(env(safe-area-inset-top) + 14px) 16px 10px; border:none; }
+  html.phone header { height:auto; padding:calc(env(safe-area-inset-top) + 14px) 16px 10px; border:none; }
   html.phone header h1 { font-size:28px; letter-spacing:-.01em; }
   html.phone header a { font-size:14px; }
   html.phone #placeholder { display:none; }
@@ -195,7 +202,7 @@
   html.phone #notebar .nl { flex:1; min-width:0; white-space:nowrap; }
   html.phone #noteLen { display:none; }
   html.phone #notebar button { min-width:40px; height:40px; padding:0 8px; }
-  html.phone #roll { position:absolute; inset:0; height:100%; touch-action:none; border-radius:12px; }
+  html.phone #roll { touch-action:none; border-radius:12px; }
   .pphrase { display:grid; grid-template-columns:48px minmax(0,1fr) 48px; align-items:center; gap:8px; }
   .pphrase > button { height:44px; padding:0; border-radius:12px; font-size:15px; }
   .pname { text-align:center; line-height:1.3; }
@@ -211,10 +218,9 @@
   html.phone #pstatus { margin:0; font-size:14px; min-height:0; color:var(--dim); line-height:1.35; }
   html.phone #song:has(#practiceBtn.stop) #pstatus { font-size:18px; font-weight:600; color:var(--text); }
   html.phone #pstatus.sing, html.phone #song:has(#practiceBtn.stop) #pstatus.sing { font-size:24px; color:#ffd166; }
-  html.phone .meter { width:60%; margin-top:6px; }
+  html.phone .meter { flex:none; width:60%; max-width:320px; margin-top:6px; }
   html.phone #presult { margin:2px 0 0; justify-content:center; gap:4px 8px; max-height:3.2em; overflow:hidden; }
   html.phone #presult .score { font-size:24px; margin:0; }
-  html.phone #presult .note { width:auto; font-size:13px; }
   .pbar { display:grid; grid-template-columns:1fr 1.2fr 1.5fr 1fr; gap:8px; margin:0 -12px; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); background:var(--card); border-top:1px solid var(--line); }
   .pbar button { height:52px; padding:0 2px; border-radius:14px; font-size:15px; font-weight:600; white-space:nowrap; }
   html.phone #practiceBtn { font-size:17px; }
@@ -356,11 +362,17 @@
           <b id="phraseName">No region selected</b>
           <button id="nextPhrase" title="Next region (])">▶</button>
           <span id="phraseInfo"></span>
-          <span class="grow"></span>
-          <button id="loopBtn" disabled title="Loop the region (O)">⟳ Loop</button>
-          <button id="hearBtn" disabled title="Play your last take back (L)">▶ Take</button>
-          <button class="primary" id="practiceBtn" disabled>Practice</button>
-          <button id="practiceSettings" title="Practice settings">⚙</button>
+          <div class="feedback">
+            <div id="presult"></div>
+            <div id="pstatus">🎧 Use headphones</div>
+            <div class="meter" id="meterWrap" hidden><div id="meter"></div></div>
+          </div>
+          <div class="pbtns">
+            <button id="loopBtn" disabled title="Loop the region (O)">⟳ Loop</button>
+            <button id="hearBtn" disabled title="Play your last take back (L)">▶ Take</button>
+            <button class="primary" id="practiceBtn" disabled>Practice</button>
+            <button id="practiceSettings" title="Practice settings">⚙</button>
+          </div>
         </div>
         <div class="prow small">
           <span>In <button data-adj="t0:-1" title="One beat earlier">−</button><button data-adj="t0:1" title="One beat later">+</button></span>
@@ -400,9 +412,6 @@
           <label><input type="checkbox" id="hearInst" checked> + Instrumental</label>
           <label><input type="checkbox" id="autoHear"> Auto-replay</label>
         </div>
-        <div id="pstatus">🎧 Use headphones</div>
-        <div class="meter" id="meterWrap" hidden><div id="meter"></div></div>
-        <div id="presult"></div>
       </div>
       <div class="hint touch-only">Swipe the roll: move · Pinch: zoom · Hold and drag: new region, or move a region's end</div>
     </section>
